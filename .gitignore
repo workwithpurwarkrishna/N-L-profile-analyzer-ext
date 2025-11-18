@@ -1,0 +1,8 @@
+.DS_Store
+API_REFERENCE_DOCUMENT.json
+
+# Ignore all markdown files
+*.md
+
+# But DO NOT ignore this file
+!README.md

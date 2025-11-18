@@ -1,0 +1,62 @@
+{
+  "manifest_version": 3,
+  "name": "N&L Profile Analyzer",
+  "version": "1.0.0",
+  "description": "Comprehensive recruitment tool for analyzing candidate resumes from Naukri and LinkedIn",
+  "icons": {
+    "128": "icons/128.png"
+  },
+  "permissions": [
+    "storage",
+    "tabs",
+    "downloads",
+    "alarms",
+    "scripting"
+  ],
+  "host_permissions": [
+    "*://resdex.naukri.com/*",
+    "*://*.naukri.com/*",
+    "*://*.linkedin.com/*",
+    "https://naukri-job-analyzer-naukri-api.nhs9sl.easypanel.host/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Open Profile Analyzer Dashboard"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://resdex.naukri.com/*",
+        "*://*.naukri.com/*"
+      ],
+      "js": [
+        "lib/html2pdf.bundle.min.js",
+        "naukri_content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "*://*.linkedin.com/*"
+      ],
+      "js": [
+        "linkedin_content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "naukri_inject.js"
+      ],
+      "matches": [
+        "*://resdex.naukri.com/*",
+        "*://*.naukri.com/*"
+      ]
+    }
+  ]
+}

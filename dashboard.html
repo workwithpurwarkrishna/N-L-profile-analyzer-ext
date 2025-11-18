@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Naukri & LinkedIn Profile Analyzer</title>
+    <link rel="stylesheet" href="dashboard.css">
+</head>
+
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>Naukri & LinkedIn Profile Analyzer</h1>
+            <div class="nav-buttons">
+                <button class="nav-btn active" data-view="analyzer">Analyzer</button>
+                <button class="nav-btn" data-view="candidate-db">Candidate DB</button>
+                <button class="nav-btn" data-view="settings">Settings</button>
+            </div>
+        </div>
+
+        <!-- Analyzer View -->
+        <div id="analyzer-view" class="view active">
+
+            <div class="analyzer-section">
+                <h2>Select Role for Analysis</h2>
+                <div class="role-selector">
+                    <label for="role-select">Choose a role to analyze against:</label>
+                    <select id="role-select" class="role-select">
+                        <option value="">Select a role...</option>
+                    </select>
+                </div>
+
+                <!-- LinkedIn Scraping Button -->
+                <div id="linkedin-scraping-section" class="linkedin-section" style="margin-top: 20px; display: none;">
+                    <button id="analyze-linkedin-btn" class="linkedin-btn" disabled>
+                        <span class="linkedin-icon">in</span>
+                        Analyze LinkedIn Applicants
+                    </button>
+                    <p class="linkedin-help-text" style="font-size: 12px; color: #6c757d; margin-top: 8px;">
+                        Navigate to a LinkedIn job applicants page, select a role above, then click this button to start
+                        analyzing candidates.
+                    </p>
+                </div>
+
+                <div id="selected-role-criteria" class="analyzer-section hidden">
+                    <h3 id="selected-role-name"></h3>
+                    <div id="selected-role-details" class="role-criteria-display">
+                    </div>
+                </div>
+            </div>
+
+            <!-- Progress Dashboard Section - Always visible -->
+            <div id="progress-dashboard" class="analyzer-section">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+                    <h2 style="margin: 0;">Analysis Progress</h2>
+                    <span id="sse-status-indicator" style="font-size: 12px; font-weight: 600; color: #6c757d;">⚪
+                        Disconnected</span>
+                </div>
+                <div class="progress-section"
+                    style="background: #f8f9fa; border-radius: 8px; padding: 20px; margin-bottom: 20px;">
+
+                    <!-- Master Progress Bar -->
+                    <div style="margin-bottom: 20px;">
+                        <div
+                            style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                            <span style="font-weight: 600; color: #2c3e50;">Overall Progress</span>
+                            <span id="progress-text" style="font-size: 14px; color: #6c757d;">0 / 0 profiles
+                                analyzed</span>
+                        </div>
+                        <div style="background: #e9ecef; border-radius: 10px; height: 20px; overflow: hidden;">
+                            <div id="progress-bar"
+                                style="background: linear-gradient(90deg, #667eea 0%, #764ba2 100%); height: 100%; width: 0%; transition: width 0.3s ease;">
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Summary Stats -->
+                    <div style="display: flex; gap: 20px; margin-bottom: 20px; flex-wrap: wrap;">
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span style="font-size: 18px;">📥</span>
+                            <span id="queued-count" style="font-weight: 600;">0</span>
+                            <span style="color: #6c757d;">Queued</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span style="font-size: 18px;">📄</span>
+                            <span id="parsing-count" style="font-weight: 600; color: #6366f1;">0</span>
+                            <span style="color: #6c757d;">Parsing</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span style="font-size: 18px;">🧠</span>
+                            <span id="analyzing-count" style="font-weight: 600; color: #17a2b8;">0</span>
+                            <span style="color: #6c757d;">Analyzing</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span style="color: #28a745; font-size: 18px;">✅</span>
+                            <span id="completed-count" style="font-weight: 600; color: #28a745;">0</span>
+                            <span style="color: #6c757d;">Completed</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span style="color: #dc2545; font-size: 18px;">❌</span>
+                            <span id="failed-count" style="font-weight: 600; color: #dc2545;">0</span>
+                            <span style="color: #6c757d;">Failed</span>
+                        </div>
+                    </div>
+
+                    <!-- Currently Processing -->
+                    <div id="currently-processing" style="display: none;">
+                        <h4 style="color: #2c3e50; margin-bottom: 15px; font-size: 16px;">Currently Processing</h4>
+                        <div id="processing-list" style="display: flex; flex-direction: column; gap: 10px;"></div>
+                    </div>
+
+                    <!-- Control Buttons -->
+                    <div style="margin-top: 24px; display: flex; justify-content: center; gap: 12px;">
+                        <button id="stop-analysis" class="btn-danger">
+                            🛑 Stop Analysis
+                        </button>
+                        <button id="resume-analysis" class="btn-primary" style="display: none;">
+                            ▶️ Resume Analysis
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Failed Items Section -->
+            <div id="failed-items-section" class="analyzer-section" style="display: none;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+                    <h2 style="color: #dc3545; margin: 0;">Failed Analyses</h2>
+                    <div style="display: flex; gap: 10px;">
+                        <button id="refresh-failed-btn" class="primary-btn"
+                            style="padding: 6px 12px; font-size: 12px;">⟳ Refresh</button>
+                        <button id="clear-failed-items" class="btn-secondary"
+                            style="padding: 6px 12px; font-size: 12px;">
+                            Clear All Failed
+                        </button>
+                    </div>
+                </div>
+                <div id="failed-items-list" class="queue-section" style="border-left: 4px solid #dc3545;">
+                    <div class="empty-state">No failed analyses.</div>
+                </div>
+            </div>
+
+            <div class="analyzer-section">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+                    <h2 style="margin: 0;">Results <span
+                            style="font-size: 12px; color: #28a745; font-weight: 600;">(Live Updates)</span></h2>
+                </div>
+
+                <!-- Resume Storage Notice -->
+                <div
+                    style="margin-bottom: 16px; padding: 12px; background: #f0f9ff; border: 1px solid #0ea5e9; border-radius: 8px; font-size: 13px; line-height: 1.5;">
+                    <div style="font-weight: 600; color: #0369a1; margin-bottom: 4px;">📄 Resume Storage</div>
+                    <div style="color: #075985;">
+                        <strong>RESUME</strong> links open PDFs from secure cloud storage.
+                        All resumes are automatically uploaded and stored in <strong>Supabase</strong> when you analyze
+                        a candidate.
+                        Click any RESUME link to view the PDF in a new tab.
+                    </div>
+                </div>
+
+                <div id="results-section" class="results-section">
+                    <div style="display: none; margin-bottom: 24px; display: flex; justify-content: space-between; align-items: center;"
+                        id="results-actions">
+                        <button id="download-csv" class="download-csv-btn">Download Results as CSV</button>
+                        <button id="clear-all-results" class="download-csv-btn">Clear All Results</button>
+                    </div>
+                    <div id="results-content" class="empty-state">No analysis results yet.</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Candidate DB View -->
+        <div id="candidate-db-view" class="view">
+            <!-- Statistics Panel -->
+            <div class="analyzer-section">
+                <h2>📊 Database Statistics</h2>
+                <div class="stats-panel">
+                    <div class="stat-item">
+                        <span class="stat-number" id="total-candidates">0</span>
+                        <span class="stat-label">Total Candidates</span>
+                    </div>
+                    <div class="stat-item">
+                        <span class="stat-number" id="total-roles">0</span>
+                        <span class="stat-label">Roles with Analyses</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Filters & Actions -->
+            <div class="analyzer-section">
+                <h2>🔍 Filters & Actions</h2>
+                <div class="filters-row">
+                    <div class="filter-group">
+                        <label>Source</label>
+                        <select id="source-filter" class="filter-control">
+                            <option value="">All Sources</option>
+                            <option value="naukri">Naukri</option>
+                            <option value="linkedin">LinkedIn</option>
+                        </select>
+                    </div>
+
+                    <div class="filter-group">
+                        <label>Role Filter</label>
+                        <select id="candidate-role-filter" class="filter-control">
+                            <option value="">All Roles</option>
+                        </select>
+                    </div>
+
+                    <div class="filter-group">
+                        <label>Performed By</label>
+                        <select id="performed-by-filter" class="filter-control">
+                            <option value="">All Users</option>
+                        </select>
+                    </div>
+
+                    <div class="filter-group">
+                        <label>Sort By</label>
+                        <select id="sort-field" class="filter-control">
+                            <option value="score-desc">Score (High to Low)</option>
+                            <option value="score-asc">Score (Low to High)</option>
+                            <option value="name-asc">Name (A to Z)</option>
+                            <option value="name-desc">Name (Z to A)</option>
+                            <option value="date-desc">Date (Newest First)</option>
+                            <option value="date-asc">Date (Oldest First)</option>
+                        </select>
+                    </div>
+
+                    <div class="filter-group score-filter">
+                        <label>Score Range</label>
+                        <div class="score-slider-container">
+                            <input type="range" id="score-min" min="0" max="5" step="0.1" value="0">
+                            <span id="score-range-display">0 - 5</span>
+                            <input type="range" id="score-max" min="0" max="5" step="0.1" value="5">
+                        </div>
+                    </div>
+
+                    <div class="filter-group date-filter">
+                        <label>Analysis Date Range</label>
+                        <div class="date-inputs-container">
+                            <input type="date" id="date-from">
+                            <span>to</span>
+                            <input type="date" id="date-to">
+                        </div>
+                    </div>
+
+                    <div class="filter-group search-filter">
+                        <label>Search</label>
+                        <input type="text" id="candidate-search" placeholder="Search candidates, roles..."
+                            class="search-input">
+                    </div>
+                </div>
+
+                <div class="filter-actions">
+                    <button id="reset-filters" class="btn-secondary">🔄 Reset Filters</button>
+                    <button id="advanced-filters-toggle" class="btn-secondary">🔧 Advanced Filters ▼</button>
+                    <button id="export-candidates-csv" class="btn-primary">📥 Export CSV</button>
+                </div>
+
+                <!-- Advanced Filters (Collapsible) -->
+                <div id="advanced-filters" class="advanced-filters hidden">
+                    <div class="advanced-filters-row">
+                        <div class="must-have-filters">
+                            <label>Must-Have Criteria Counts</label>
+                            <div class="criteria-inputs">
+                                <input type="number" id="green-min" min="0" placeholder="Min 🟩"
+                                    title="Minimum green scores (≥4.8)">
+                                <input type="number" id="yellow-min" min="0" placeholder="Min 🟨"
+                                    title="Minimum yellow scores (3.0-4.7)">
+                                <input type="number" id="red-max" min="0" placeholder="Max 🟥"
+                                    title="Maximum red scores (<3.0)">
+                            </div>
+                        </div>
+                        <div class="disqualifiers-filter">
+                            <label>Disqualifiers</label>
+                            <select id="disqualifiers-filter" class="filter-control">
+                                <option value="all">All Candidates</option>
+                                <option value="has">Has Disqualifiers</option>
+                                <option value="none">No Disqualifiers</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Active Candidates -->
+            <div class="analyzer-section">
+                <h2 id="active-candidates-header">👥 Active Candidates (0)</h2>
+                <div id="active-candidates-content" class="candidates-content">
+                    <div class="empty-state">No candidates found matching current filters.</div>
+                </div>
+                <div id="pagination-controls" class="pagination-controls hidden">
+                    <button id="prev-page" class="btn-secondary">← Previous</button>
+                    <span id="page-info">Page 1 of 1</span>
+                    <button id="next-page" class="btn-secondary">Next →</button>
+                </div>
+            </div>
+
+            <!-- Rejected Candidates Section - Hidden for now -->
+            <!-- Rejection management will be implemented in future phase -->
+            <div class="analyzer-section rejected-section" style="display: none;">
+                <div class="rejected-header" id="rejected-candidates-toggle">
+                    <h2>🚫 Rejected Candidates (<span id="rejected-count">0</span>)</h2>
+                    <div class="rejected-actions">
+                        <button id="clear-rejections-role" class="btn-danger btn-small">🗑️ Clear for Role</button>
+                        <button id="toggle-rejected" class="btn-secondary btn-small">Show ▼</button>
+                    </div>
+                </div>
+                <div id="rejected-candidates-content" class="rejected-content hidden">
+                    <div class="empty-state">No rejected candidates for current role filter.</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Settings View -->
+        <div id="settings-view" class="view">
+            <div class="settings-section">
+                <h2>API Configuration</h2>
+
+                <div id="api-messages"></div>
+
+                <div class="form-group">
+                    <label for="backend-api-key">Your API Key</label>
+                    <input type="password" id="backend-api-key" class="form-input"
+                        placeholder="Enter your backend API key">
+                    <small class="form-help">Get your API key from the website settings. This one key handles all
+                        analysis processing.</small>
+                </div>
+
+                <button id="save-keys" class="btn-primary">Save API Key</button>
+            </div>
+
+            <div class="settings-section">
+                <h2>Intelligent Overlay</h2>
+
+                <div id="overlay-messages"></div>
+
+                <div class="form-group">
+                    <label for="overlay-toggle-switch">Enable Search Page Overlay</label>
+                    <div style="display: flex; align-items: center; justify-content: space-between;">
+                        <div style="display: flex; align-items: center; gap: 12px;">
+                            <span style="font-size: 14px; color: #64748b; font-weight: 500;">OFF</span>
+                            <label class="switch">
+                                <input type="checkbox" id="overlay-toggle-switch" checked>
+                                <span class="slider round"></span>
+                            </label>
+                            <span style="font-size: 14px; color: #64748b; font-weight: 500;">ON</span>
+                        </div>
+                        <div
+                            style="display: flex; align-items: center; gap: 8px; color: #10b981; font-size: 14px; font-weight: 500;">
+                            <span
+                                style="width: 8px; height: 8px; background: #10b981; border-radius: 50%; display: inline-block;"></span>
+                            Active
+                        </div>
+                    </div>
+                    <div style="font-size: 12px; color: #6c757d; margin-top: 8px; line-height: 1.4;">
+                        Shows a control bar on Naukri search pages with role selection, rejection management, and quick
+                        actions.
+                        <strong>Changes sync instantly</strong> across all open search tabs.
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label
+                        style="color: #334155; font-weight: 600; margin-bottom: 8px; display: block;">Features</label>
+                    <div style="background: #f8fafc; border-radius: 8px; padding: 16px; border: 1px solid #e2e8f0;">
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; font-size: 13px;">
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <span style="color: #10b981;">✓</span>
+                                <span>Role-aware screening</span>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <span style="color: #10b981;">✓</span>
+                                <span>One-click rejections</span>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <span style="color: #10b981;">✓</span>
+                                <span>Bulk profile analysis</span>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <span style="color: #10b981;">✓</span>
+                                <span>Persistent candidate memory</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div
+                    style="background: linear-gradient(135deg, #dbeafe 0%, #bfdbfe 100%); border: 1px solid #93c5fd; border-radius: 8px; padding: 16px; margin-bottom: 20px;">
+                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
+                        <span style="font-size: 18px;">💡</span>
+                        <span style="font-weight: 600; color: #1e40af;">Pro Tip</span>
+                    </div>
+                    <div style="font-size: 13px; color: #1e40af; line-height: 1.4;">
+                        Select a role from the dropdown above in the <strong>Analyzer</strong> tab, then visit any
+                        Naukri search page to see the intelligent overlay in action.
+                    </div>
+                </div>
+            </div>
+
+
+
+            <div class="settings-section">
+                <h2>Role Management</h2>
+
+                <div id="role-messages"></div>
+
+                <div class="form-group">
+                    <label for="role-name">Role Name <span style="color: #dc3545;">*</span></label>
+                    <input type="text" id="role-name" class="form-input" placeholder="e.g., Senior Java Developer"
+                        required>
+                </div>
+
+
+                <div class="form-group">
+                    <label for="role-source-instructions">Analysis Instructions <span
+                            style="color: #dc3545;">*</span></label>
+                    <textarea id="role-source-instructions" class="form-textarea" placeholder="List all Must-Haves, Good-to-Haves, and Disqualifiers here, one per line...
+
+Must-Haves:
+- Min 5 years experience in React/Node.js
+- Product company background
+- Strong in system design
+
+Good-to-Haves:
+- Team lead experience
+- Fintech or e-commerce domain
+- Open source contributions
+
+Disqualifiers:
+- Disqualify if worked at TCS, Cognizant, Infosys in last 3 years
+- Should not be above Senior Manager level" required></textarea>
+                </div>
+
+                <div style="margin-bottom: 20px;">
+                    <button id="generate-criteria-btn" class="btn-secondary" type="button">
+                        🤖 Generate Criteria with AI
+                    </button>
+                </div>
+
+                <div class="form-group">
+                    <label for="must-haves-criteria">Must-Haves</label>
+                    <textarea id="must-haves-criteria" class="form-textarea" readonly
+                        placeholder="AI-generated must-have criteria will appear here..."
+                        style="background-color: #f8f9fa; min-height: 100px;"></textarea>
+                </div>
+
+                <div class="form-group">
+                    <label for="good-to-haves-criteria">Good-to-Haves</label>
+                    <textarea id="good-to-haves-criteria" class="form-textarea" readonly
+                        placeholder="AI-generated good-to-have criteria will appear here..."
+                        style="background-color: #f8f9fa; min-height: 100px;"></textarea>
+                </div>
+
+                <div class="form-group">
+                    <label for="disqualifiers-criteria">Disqualifiers</label>
+                    <textarea id="disqualifiers-criteria" class="form-textarea" readonly
+                        placeholder="AI-generated disqualifier criteria will appear here..."
+                        style="background-color: #f8f9fa; min-height: 100px;"></textarea>
+                </div>
+
+                <div style="font-size: 12px; color: #6c757d; margin-bottom: 15px; line-height: 1.4;">
+                    <strong>🚀 Enhanced Role Creation:</strong><br>
+                    1. Enter your analysis instructions above<br>
+                    2. Click "Generate Criteria with AI" to automatically categorize requirements<br>
+                    3. Review and edit the generated criteria as needed<br>
+                    4. Save the role for consistent, structured candidate evaluations
+                </div>
+
+                <button id="save-role" class="btn-primary">Add Role</button>
+                <button id="cancel-edit" class="btn-secondary hidden">Cancel Edit</button>
+
+                <div id="roles-list" class="roles-list">
+                    <div class="empty-state">No roles configured. Add your first role above.</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="lib/html2pdf.bundle.min.js"></script>
+    <script src="config.js"></script>
+    <script src="api-service.js"></script>
+    <script src="dashboard.js"></script>
+</body>
+
+</html>
