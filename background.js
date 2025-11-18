@@ -1316,7 +1316,7 @@ class BackgroundService {
             const candidateData = {
                 naukri_user_id: profileData.userId,
                 candidate_name: profileData.candidateName,
-                profile_url: profileData.profileUrl,
+                naukri_profile_url: profileData.profileUrl,
                 role_id: roleId,
                 pdf_base64: profileData.pdfBase64
             };
@@ -1357,11 +1357,17 @@ class BackgroundService {
             const response = await apiService.submitBulkAnalysis(batchData);
 
             // Handle the new response structure with individual results
+            // Response format: { submitted, failed, reason, queue_ids, results }
             // Count different status types for better reporting
             let alreadyAnalyzedCount = 0;
 
             if (response.submitted > 0) {
                 console.log(`[Background] ✓ Batch submission: ${response.submitted} submitted, ${response.failed} failed`);
+            }
+
+            // Log reason if there were failures
+            if (response.failed > 0 && response.reason) {
+                console.log(`[Background] Failure reason: ${response.reason}`);
             }
 
             // Log individual results for debugging
