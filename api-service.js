@@ -55,6 +55,22 @@ class ApiService {
     }
 
     /**
+     * Convert base64 string to Blob
+     * @param {string} base64 - Base64 encoded string
+     * @param {string} contentType - MIME type (default: application/pdf)
+     * @returns {Blob} - Binary blob
+     */
+    base64ToBlob(base64, contentType = 'application/pdf') {
+        const byteCharacters = atob(base64);
+        const byteNumbers = new Array(byteCharacters.length);
+        for (let i = 0; i < byteCharacters.length; i++) {
+            byteNumbers[i] = byteCharacters.charCodeAt(i);
+        }
+        const byteArray = new Uint8Array(byteNumbers);
+        return new Blob([byteArray], { type: contentType });
+    }
+
+    /**
      * Make an authenticated API request
      */
     async request(endpoint, options = {}) {
@@ -70,9 +86,14 @@ class ApiService {
 
         // Build headers
         const headers = {
-            'Content-Type': 'application/json',
             ...options.headers,
         };
+
+        // For FormData, don't set Content-Type (browser will set it with boundary)
+        // For regular JSON, set Content-Type
+        if (!(options.body instanceof FormData)) {
+            headers['Content-Type'] = 'application/json';
+        }
 
         // Add API key authentication if not skipped
         if (!options.skipAuth && this.apiKey) {
@@ -87,8 +108,14 @@ class ApiService {
         };
 
         // Add body for POST/PUT/PATCH
-        if (options.body && typeof options.body === 'object') {
-            requestOptions.body = JSON.stringify(options.body);
+        if (options.body) {
+            if (options.body instanceof FormData) {
+                // FormData is already in the right format
+                requestOptions.body = options.body;
+            } else if (typeof options.body === 'object') {
+                // Convert object to JSON string
+                requestOptions.body = JSON.stringify(options.body);
+            }
         }
 
         console.log(`[API Service] ${requestOptions.method} ${endpoint}`);
@@ -226,12 +253,38 @@ class ApiService {
      * Analysis API
      */
     async submitAnalysis(candidateData) {
-        return this.post(CONFIG.ENDPOINTS.ANALYSES.SUBMIT, {
-            naukri_user_id: candidateData.naukri_user_id,
-            candidate_name: candidateData.candidate_name,
-            profile_url: candidateData.profile_url,
+        // New API format: Multipart form-data with file upload
+        const formData = new FormData();
+
+        // Convert base64 PDF to Blob
+        const pdfBlob = this.base64ToBlob(candidateData.pdf_base64);
+        const filename = `${candidateData.candidate_name.replace(/[^a-zA-Z0-9]/g, '_')}.pdf`;
+        formData.append('file', pdfBlob, filename);
+
+        // Build metadata object (excluding pdf_base64)
+        const metadata = {
             role_id: candidateData.role_id,
-            pdf_base64: candidateData.pdf_base64,
+            candidate_name: candidateData.candidate_name,
+            source_type: candidateData.source_type || 'naukri',
+        };
+
+        // Add source-specific data
+        if (candidateData.source_type === 'naukri' || !candidateData.source_type) {
+            metadata.naukri_data = {
+                user_id: candidateData.naukri_user_id,
+                profile_url: candidateData.profile_url || candidateData.naukri_profile_url
+            };
+        } else if (candidateData.source_type === 'linkedin') {
+            metadata.linkedin_data = candidateData.linkedin_data;
+        }
+
+        // Append metadata as JSON string
+        formData.append('request_data', JSON.stringify(metadata));
+
+        // Use raw request method with FormData
+        return this.request(CONFIG.ENDPOINTS.ANALYSES.SUBMIT, {
+            method: 'POST',
+            body: formData
         });
     }
 
@@ -391,7 +444,8 @@ class ApiService {
             linkedin_data: submissionData.linkedin_data
         });
 
-        return this.post(CONFIG.ENDPOINTS.ANALYSES.SUBMIT, submissionData);
+        // Use the generic submitAnalysis method which now handles multipart
+        return this.submitAnalysis(submissionData);
     }
 
     /**
