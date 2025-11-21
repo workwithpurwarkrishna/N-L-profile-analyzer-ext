@@ -6,3 +6,6 @@ API_REFERENCE_DOCUMENT.json
 
 # But DO NOT ignore this file
 !README.md
+
+node_modules
+dist/
