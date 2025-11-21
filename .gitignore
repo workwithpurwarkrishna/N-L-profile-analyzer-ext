@@ -6,6 +6,7 @@ API_REFERENCE_DOCUMENT.json
 
 # But DO NOT ignore this file
 !README.md
+!README-obfuscation.md
 
 node_modules
 dist/
