@@ -21,7 +21,14 @@
   const SELECTORS = {
     APPLICANT_ITEM: 'div[data-testid="applicantListCollectionRef"] > div[role="button"]',
     MAIN_PANEL: 'div[role="main"]',
+    // Old UI: Direct link to resume
     RESUME_LINK: 'a[data-view-name="hiring-applicant-view-resume"]',
+    // New UI: Button that opens resume modal
+    RESUME_BUTTON_TEXT: 'Resume',
+    // New UI: Download button inside modal (opens PDF in new tab)
+    DOWNLOAD_BUTTON_TEXT: 'Download',
+    // New UI: Dismiss button to close modal
+    MODAL_DISMISS_BUTTON: 'button[aria-label="Dismiss"]',
     NAME_ELEMENT: 'a[href*="/in/"] > p',
     DROPDOWN_TRIGGER: 'div[data-view-name="hiring-applicant-filter-rating-dropdown"]',
     TOP_FIT: 'div[data-view-name="hiring-applicant-filter-rating-good-fit"]',
@@ -385,6 +392,397 @@
   }
 
   /**
+   * Robustly click an element using mouse events
+   * Some frameworks (React, Ember) don't respond to simple .click()
+   * @param {Element} element - The element to click
+   */
+  function robustClick(element) {
+    if (!element) return;
+
+    // Focus the element first
+    if (element.focus) {
+      element.focus();
+    }
+
+    // Dispatch a full mouse event sequence with proper coordinates
+    // This works better with React/Ember than simple .click()
+    const rect = element.getBoundingClientRect();
+    const centerX = rect.left + rect.width / 2;
+    const centerY = rect.top + rect.height / 2;
+
+    const eventOptions = {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      button: 0,
+      buttons: 1,
+      clientX: centerX,
+      clientY: centerY,
+      screenX: centerX,
+      screenY: centerY
+    };
+
+    // Dispatch events in proper sequence (single click, not double)
+    element.dispatchEvent(new MouseEvent('mousedown', eventOptions));
+    element.dispatchEvent(new MouseEvent('mouseup', eventOptions));
+    element.dispatchEvent(new MouseEvent('click', eventOptions));
+  }
+
+  /**
+   * Find a button element by its text content
+   * @param {string} text - The text to search for
+   * @param {Element} container - Container to search within (default: document)
+   * @returns {Element|null} - The button element or null
+   */
+  function findButtonByText(text, container = document) {
+    // First try to find span with exact text, then get parent button
+    const spans = container.querySelectorAll('span');
+    for (const span of spans) {
+      if (span.textContent.trim() === text) {
+        // Check if this span is inside a button
+        const button = span.closest('button');
+        if (button) return button;
+
+        // Check for semantic clickable elements
+        const clickableParent = span.closest('[role="button"], a');
+        if (clickableParent) return clickableParent;
+
+        // LinkedIn often uses divs with click handlers - look for any immediate interactive parent
+        let parent = span.parentElement;
+        let depth = 0;
+        const maxDepth = 5;
+
+        while (parent && depth < maxDepth) {
+          const style = window.getComputedStyle(parent);
+          const hasPointer = style.cursor === 'pointer';
+          const hasOnClick = parent.onclick !== null;
+          const hasTabIndex = parent.hasAttribute('tabindex');
+          const hasAriaLabel = parent.hasAttribute('aria-label');
+
+          if (hasPointer || hasOnClick || hasTabIndex || hasAriaLabel) {
+            return parent;
+          }
+
+          parent = parent.parentElement;
+          depth++;
+        }
+
+        // If no interactive parent found, return the span itself
+        return span;
+      }
+    }
+
+    // Fallback: search buttons directly
+    const buttons = container.querySelectorAll('button');
+    for (const button of buttons) {
+      if (button.textContent.trim().includes(text)) {
+        return button;
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Find the Resume button in the applicant detail panel (new UI)
+   * @param {Element} panel - The main panel element
+   * @returns {Element|null} - The Resume button or null
+   */
+  function findResumeButton(panel) {
+    return findButtonByText(SELECTORS.RESUME_BUTTON_TEXT, panel);
+  }
+
+  /**
+   * Find the Download button in the resume modal (new UI)
+   * @returns {Element|null} - The Download button or null
+   */
+  function findDownloadButton() {
+    // The modal should be present in the document
+    // Look for a button with "Download" text
+    return findButtonByText(SELECTORS.DOWNLOAD_BUTTON_TEXT);
+  }
+
+  /**
+   * Find PDF URL in the modal using multiple strategies
+   * Focuses on the actual modal content, not stale page data
+   * @returns {string|null} - The PDF URL or null if not found
+   */
+  function findPdfUrlInModal() {
+    // URL patterns that indicate a LinkedIn PDF
+    const urlPatterns = [
+      'linkedin.com/dms/prv/document',
+      'linkedin.com/ambry',
+      'recruiter-candidate-document-pdf',
+      'document-pdf-analyzed',
+      'x-li-ambry-ep'
+    ];
+
+    // Helper to validate and clean URL
+    function cleanUrl(url) {
+      if (!url) return null;
+      let cleaned = url.replace(/\\+$/, '').replace(/\\"/g, '"').replace(/\\\//g, '/');
+      try {
+        new URL(cleaned);
+        return cleaned;
+      } catch {
+        return null;
+      }
+    }
+
+    // Helper to check if URL matches our patterns
+    function matchesPattern(url) {
+      return url && urlPatterns.some(pattern => url.includes(pattern));
+    }
+
+    // Try to find the modal container first
+    const modalSelectors = [
+      '[role="dialog"]',
+      '[aria-modal="true"]',
+      '.artdeco-modal',
+      '[data-test-modal]'
+    ];
+
+    let modalContainer = null;
+    for (const selector of modalSelectors) {
+      modalContainer = document.querySelector(selector);
+      if (modalContainer) break;
+    }
+
+    const searchContainer = modalContainer || document;
+
+    // Strategy 1: Look for anchor tags with PDF URLs
+    const allLinks = searchContainer.querySelectorAll('a[href]');
+    for (const link of allLinks) {
+      const href = cleanUrl(link.href);
+      if (matchesPattern(href)) return href;
+    }
+
+    // Strategy 2: Look for iframe with PDF
+    const iframes = searchContainer.querySelectorAll('iframe[src]');
+    for (const iframe of iframes) {
+      const src = cleanUrl(iframe.src);
+      if (matchesPattern(src)) return src;
+    }
+
+    // Strategy 3: Look for embed or object tags
+    const embeds = searchContainer.querySelectorAll('embed[src], object[data]');
+    for (const embed of embeds) {
+      const src = cleanUrl(embed.src || embed.getAttribute('data'));
+      if (matchesPattern(src)) return src;
+    }
+
+    // Strategy 4: Search data attributes
+    const elementsWithData = searchContainer.querySelectorAll('[data-url], [data-href], [data-src], [data-download-url]');
+    for (const el of elementsWithData) {
+      const dataUrl = cleanUrl(
+        el.getAttribute('data-url') || el.getAttribute('data-href') ||
+        el.getAttribute('data-src') || el.getAttribute('data-download-url')
+      );
+      if (matchesPattern(dataUrl)) return dataUrl;
+    }
+
+    // Strategy 5: Look for the Download button's href
+    const downloadButton = findDownloadButton();
+    if (downloadButton) {
+      if (downloadButton.tagName === 'A') {
+        const href = cleanUrl(downloadButton.href);
+        if (matchesPattern(href)) return href;
+      }
+      const parentAnchor = downloadButton.closest('a[href]');
+      if (parentAnchor) {
+        const href = cleanUrl(parentAnchor.href);
+        if (matchesPattern(href)) return href;
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Find and click the dismiss button to close the resume modal
+   * @returns {boolean} - Whether the modal was closed
+   */
+  function closeResumeModal() {
+    const dismissButton = document.querySelector(SELECTORS.MODAL_DISMISS_BUTTON);
+    if (dismissButton) {
+      robustClick(dismissButton);
+      return true;
+    }
+    // Also try other common close button patterns
+    const closeButtons = [
+      'button[aria-label="Close"]',
+      'button[aria-label="close"]',
+      '[data-test-modal-close]',
+      '.artdeco-modal__dismiss'
+    ];
+    for (const selector of closeButtons) {
+      const btn = document.querySelector(selector);
+      if (btn) {
+        robustClick(btn);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Fetch resume using the NEW UI flow (modal-based)
+   * Flow: Click Resume -> Wait for modal -> Click Download -> Background captures new tab -> Fetch PDF -> Close modal
+   * @param {Element} mainPanel - The main panel element
+   * @returns {Promise<string|null>} - Base64 encoded PDF or null on failure
+   */
+  async function fetchResumeViaNewUI(mainPanel) {
+    // Step 1: Find and click the Resume button
+    const resumeButton = findResumeButton(mainPanel);
+    if (!resumeButton) return null;
+
+    robustClick(resumeButton);
+    await sleep(3000); // Wait for modal
+
+    // Step 2: Find the Download button in the modal (with retries)
+    let downloadButton = null;
+    let retries = 0;
+    const maxRetries = 5;
+
+    while (!downloadButton && retries < maxRetries) {
+      downloadButton = findDownloadButton();
+      if (!downloadButton) {
+        await sleep(1000);
+        retries++;
+      }
+    }
+
+    if (!downloadButton) {
+      closeResumeModal();
+      return null;
+    }
+
+    await sleep(1500); // Wait for modal content
+
+    // Step 3: Try to find a direct PDF link in the modal (with retries)
+    let pdfUrl = null;
+    let urlRetries = 0;
+    const maxUrlRetries = 3;
+
+    while (!pdfUrl && urlRetries < maxUrlRetries) {
+      pdfUrl = findPdfUrlInModal();
+      if (!pdfUrl) {
+        await sleep(1000);
+        urlRetries++;
+      }
+    }
+
+    if (pdfUrl) {
+      try {
+        const response = await fetch(pdfUrl);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const blob = await response.blob();
+        const base64 = await blobToBase64(blob);
+        closeResumeModal();
+        return base64;
+      } catch (error) {
+        console.error('[LinkedIn Scraper] Error fetching PDF:', error);
+        // Continue to try tab capture method
+      }
+    }
+
+    // Step 4: Tell background script to start monitoring for new tabs
+    const monitorResult = await sendToBackground({
+      type: 'LINKEDIN_DOWNLOAD_RESUME',
+      data: {}
+    });
+
+    if (!monitorResult || !monitorResult.ready) {
+      closeResumeModal();
+      return null;
+    }
+
+    // Step 5: Click the download button - this will open a new tab
+    robustClick(downloadButton);
+
+    // Step 7: Wait for the new tab to open and be captured by background script
+    // Increased wait time to ensure the tab has time to navigate to the PDF URL
+    await sleep(3000);
+
+    // Step 8: Ask background script for the captured PDF
+    console.log('[LinkedIn Scraper] Requesting captured PDF from background...');
+    const captureResult = await sendToBackground({
+      type: 'LINKEDIN_CAPTURE_PDF_TAB',
+      data: {}
+    });
+
+    if (captureResult && captureResult.success && captureResult.resumeBase64) {
+      console.log('[LinkedIn Scraper] Successfully got PDF from background script');
+      closeResumeModal();
+      return captureResult.resumeBase64;
+    }
+
+    console.log('[LinkedIn Scraper] Could not capture PDF via background:', captureResult?.error);
+
+    // Step 9: Close the modal
+    closeResumeModal();
+
+    console.log('[LinkedIn Scraper] Could not fetch resume via new UI');
+    return null;
+  }
+
+  /**
+   * Fetch resume using the OLD UI flow (direct link)
+   * @param {Element} mainPanel - The main panel element
+   * @returns {Promise<string|null>} - Base64 encoded PDF or null on failure
+   */
+  async function fetchResumeViaOldUI(mainPanel) {
+    const resumeLinkElement = mainPanel.querySelector(SELECTORS.RESUME_LINK);
+
+    if (!resumeLinkElement) {
+      return null;
+    }
+
+    const resumeUrl = resumeLinkElement.href;
+    console.log('[LinkedIn Scraper] Found resume link (old UI):', resumeUrl);
+
+    try {
+      const response = await fetch(resumeUrl);
+      const blob = await response.blob();
+      const base64 = await blobToBase64(blob);
+      return base64;
+    } catch (error) {
+      console.error('[LinkedIn Scraper] Error fetching resume via old UI:', error);
+      return null;
+    }
+  }
+
+  /**
+   * Fetch resume - tries old UI first, then new UI
+   * @param {Element} mainPanel - The main panel element
+   * @param {string} applicantName - Name of the applicant (for logging)
+   * @returns {Promise<string|null>} - Base64 encoded PDF or null on failure
+   */
+  async function fetchResume(mainPanel, applicantName) {
+    console.log(`[LinkedIn Scraper] Fetching resume for: ${applicantName}`);
+
+    // Try old UI first (direct link)
+    let resumeBase64 = await fetchResumeViaOldUI(mainPanel);
+
+    if (resumeBase64) {
+      console.log(`[LinkedIn Scraper] Successfully fetched resume via old UI for ${applicantName}`);
+      return resumeBase64;
+    }
+
+    // Try new UI (modal-based)
+    console.log(`[LinkedIn Scraper] Old UI not available, trying new UI for ${applicantName}`);
+    resumeBase64 = await fetchResumeViaNewUI(mainPanel);
+
+    if (resumeBase64) {
+      console.log(`[LinkedIn Scraper] Successfully fetched resume via new UI for ${applicantName}`);
+      return resumeBase64;
+    }
+
+    console.log(`[LinkedIn Scraper] Could not fetch resume for ${applicantName}`);
+    return null;
+  }
+
+  /**
    * Send message to background script
    */
   function sendToBackground(message) {
@@ -465,19 +863,35 @@
     console.log('[LinkedIn Scraper] Processing current applicant list...');
 
     let processedCount = 0;
+    let loadMoreAttempts = 0;
+    const maxLoadMoreAttempts = 3; // Prevent infinite loops
 
     while (true) {
       const allApplicants = document.querySelectorAll(SELECTORS.APPLICANT_ITEM);
 
-      if (allApplicants.length === 0) {
-        console.log('[LinkedIn Scraper] Found 0 applicants in this category');
+      // If no applicants visible or no new applicants, try clicking "Load more" first
+      if (allApplicants.length === 0 || allApplicants.length <= processedCount) {
+        const loadMoreButton = findLoadMoreButton();
+
+        if (loadMoreButton && loadMoreAttempts < maxLoadMoreAttempts) {
+          console.log(`[LinkedIn Scraper] No${allApplicants.length === 0 ? '' : ' new'} applicants visible, clicking "Load more" button...`);
+          robustClick(loadMoreButton);
+          loadMoreAttempts++;
+          await sleep(3000); // Wait for applicants to load
+          continue; // Re-check applicants after loading
+        }
+
+        // No Load more button or max attempts reached
+        if (allApplicants.length === 0) {
+          console.log('[LinkedIn Scraper] Found 0 applicants in this category (after Load more attempts)');
+        } else {
+          console.log('[LinkedIn Scraper] No new applicants loaded');
+        }
         break;
       }
 
-      if (allApplicants.length <= processedCount) {
-        console.log('[LinkedIn Scraper] No new applicants loaded');
-        break;
-      }
+      // Reset load more attempts counter when we find applicants
+      loadMoreAttempts = 0;
 
       const newApplicantsCount = allApplicants.length - processedCount;
       console.log(`[LinkedIn Scraper] Found ${newApplicantsCount} new applicants. Processing...`);
@@ -487,7 +901,7 @@
         console.log(`[LinkedIn Scraper] Processing applicant ${i + 1} of ${allApplicants.length}...`);
 
         // Click to open detail panel
-        applicantItem.click();
+        robustClick(applicantItem);
         await sleep(2500); // Wait for panel to load
 
         try {
@@ -532,19 +946,11 @@
             profileUrl: profileUrl || 'No profile link found'
           });
 
-          // Find resume link
-          const resumeLinkElement = mainPanel.querySelector(SELECTORS.RESUME_LINK);
+          // Fetch resume using the unified function (supports both old and new UI)
+          try {
+            const resumeBase64 = await fetchResume(mainPanel, applicantName);
 
-          if (resumeLinkElement) {
-            const resumeUrl = resumeLinkElement.href;
-            console.log(`[LinkedIn Scraper] Fetching resume data for: ${applicantName}`);
-
-            try {
-              // Fetch resume PDF
-              const response = await fetch(resumeUrl);
-              const resumeBlob = await response.blob();
-              const resumeBase64 = await blobToBase64(resumeBlob);
-
+            if (resumeBase64) {
               const profileData = {
                 roleId: currentRoleId,
                 jobId: currentJobId,
@@ -580,12 +986,12 @@
                 console.error(`[LinkedIn Scraper] Failed to submit ${applicantName}:`, result?.error);
                 errorCount++;
               }
-            } catch (resumeError) {
-              console.error(`[LinkedIn Scraper] Error fetching resume for ${applicantName}:`, resumeError);
+            } else {
+              console.log(`[LinkedIn Scraper] No resume found for ${applicantName} - skipping`);
               errorCount++;
             }
-          } else {
-            console.log(`[LinkedIn Scraper] No resume link found for ${applicantName} - skipping`);
+          } catch (resumeError) {
+            console.error(`[LinkedIn Scraper] Error fetching resume for ${applicantName}:`, resumeError);
             errorCount++;
           }
         } catch (error) {
@@ -598,17 +1004,11 @@
 
       processedCount = allApplicants.length;
 
-      // Check for "Load more" button
-      const loadMoreButton = findLoadMoreButton();
-      if (loadMoreButton) {
-        console.log('[LinkedIn Scraper] Clicking "Load more" button...');
-        loadMoreButton.click();
-        await sleep(3000); // Wait for new applicants to load
-      } else {
-        console.log('[LinkedIn Scraper] No "Load more" button found. Finished with this category.');
-        break;
-      }
+      // Continue the loop - "Load more" check is at the start of the loop
+      // This allows the loop to check for new applicants and click "Load more" if needed
     }
+
+    console.log('[LinkedIn Scraper] Finished processing this category.');
   }
 
   /**
@@ -645,21 +1045,21 @@
       }
 
       console.log(`[LinkedIn Scraper] Clicking dropdown trigger to find "${category.name}"...`);
-      dropdownTriggerButton.click();
+      robustClick(dropdownTriggerButton);
       await sleep(2000); // Wait for dropdown to open
 
       const optionButton = document.querySelector(category.selector);
 
       if (optionButton) {
         console.log(`[LinkedIn Scraper] Selecting category: ${category.name}`);
-        optionButton.click();
+        robustClick(optionButton);
         await sleep(1000); // Wait for selection to register
 
         // Click "Show results" button
         const showResultsButton = findShowResultsButton();
         if (showResultsButton) {
           console.log('[LinkedIn Scraper] Clicking "Show results"...');
-          showResultsButton.click();
+          robustClick(showResultsButton);
           await sleep(4000); // Wait for list to reload
 
           console.log(`[LinkedIn Scraper] Processing new category: ${category.name}`);
@@ -667,13 +1067,13 @@
         } else {
           console.error(`[LinkedIn Scraper] Could not find "Show results" button after selecting ${category.name}`);
           // Close the dropdown to be safe
-          dropdownTriggerButton.click();
+          robustClick(dropdownTriggerButton);
           await sleep(500);
         }
       } else {
         console.log(`[LinkedIn Scraper] Could not find category option selector: ${category.selector}`);
         // Close the dropdown
-        dropdownTriggerButton.click();
+        robustClick(dropdownTriggerButton);
         await sleep(500);
       }
     }

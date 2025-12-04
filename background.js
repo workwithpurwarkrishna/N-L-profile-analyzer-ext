@@ -102,9 +102,195 @@ class BackgroundService {
         // Handle queue watcher alarm to ensure pipeline resilience
         chrome.alarms.onAlarm.addListener((alarm) => {
             if (alarm.name === 'queue-watcher') {
-                console.log('[Background] Queue watcher alarm fired. No local processing needed');
+                // Alarm fired - no local processing needed (backend handles everything)
             }
         });
+
+        // Monitor for new tabs - used to capture LinkedIn PDF tabs opened from the new UI
+        chrome.tabs.onCreated.addListener((tab) => {
+            this.handleNewTabCreated(tab);
+        });
+
+        // Also monitor tab URL updates (for when tabs are created then navigated)
+        chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+            if (changeInfo.url) {
+                this.handleTabUrlChanged(tabId, changeInfo.url, tab);
+            }
+        });
+    }
+
+    /**
+     * Handle new tab creation - check if it's a LinkedIn PDF tab
+     */
+    handleNewTabCreated(tab) {
+        // Check if we're monitoring for LinkedIn PDF tabs
+        if (!this.linkedInPdfTabCapture || !this.linkedInPdfTabCapture.active) {
+            return;
+        }
+
+        // Check if monitoring has timed out (15 seconds - increased for reliability)
+        const elapsed = Date.now() - this.linkedInPdfTabCapture.startTime;
+        if (elapsed > 15000) {
+            console.log('[Background] LinkedIn PDF tab monitoring timed out');
+            this.linkedInPdfTabCapture.active = false;
+            return;
+        }
+
+        // Check both url and pendingUrl
+        const urlToCheck = tab.url || tab.pendingUrl;
+
+        // If URL is available and matches LinkedIn PDF pattern
+        if (urlToCheck && this.isLinkedInPdfUrl(urlToCheck)) {
+            this.linkedInPdfTabCapture.capturedTabId = tab.id;
+            this.linkedInPdfTabCapture.capturedUrl = urlToCheck;
+        } else if (!this.linkedInPdfTabCapture.pendingTabId) {
+            // Store the tab ID in case URL becomes available later
+            this.linkedInPdfTabCapture.pendingTabId = tab.id;
+        }
+    }
+
+    /**
+     * Handle tab URL changes - for tabs created with pending URL
+     */
+    handleTabUrlChanged(tabId, url, tab) {
+        // Check if we're monitoring for LinkedIn PDF tabs
+        if (!this.linkedInPdfTabCapture || !this.linkedInPdfTabCapture.active) {
+            return;
+        }
+
+        // Check if monitoring has timed out (15 seconds)
+        const elapsed = Date.now() - this.linkedInPdfTabCapture.startTime;
+        if (elapsed > 15000) {
+            return;
+        }
+
+        // Check if this URL matches LinkedIn PDF pattern
+        if (this.isLinkedInPdfUrl(url)) {
+            this.linkedInPdfTabCapture.capturedTabId = tabId;
+            this.linkedInPdfTabCapture.capturedUrl = url;
+        }
+    }
+
+    /**
+     * Check if a URL is a LinkedIn PDF URL
+     */
+    isLinkedInPdfUrl(url) {
+        if (!url) return false;
+
+        // Check for various LinkedIn PDF URL patterns
+        const patterns = [
+            'linkedin.com/dms/prv/document',
+            'linkedin.com/ambry',
+            'recruiter-candidate-document-pdf',
+            'document-pdf-analyzed',
+            '/dms/',
+            'x-li-ambry-ep'
+        ];
+
+        return patterns.some(pattern => url.includes(pattern));
+    }
+
+    /**
+     * Handle LinkedIn PDF tab capture - fetch PDF and close tab
+     * Called after content script clicks Download button
+     */
+    async handleLinkedInPdfTabCapture(sourceTabId) {
+        // Wait for the tab to be captured (increased timeout)
+        let attempts = 0;
+        const maxAttempts = 15; // 7.5 seconds total
+
+        while (attempts < maxAttempts) {
+            // Check if we have a captured URL
+            if (this.linkedInPdfTabCapture?.capturedUrl && this.linkedInPdfTabCapture?.capturedTabId) {
+                break;
+            }
+
+            // If we have a pending tab ID, try to get its current URL
+            if (this.linkedInPdfTabCapture?.pendingTabId && !this.linkedInPdfTabCapture?.capturedUrl) {
+                try {
+                    const pendingTab = await chrome.tabs.get(this.linkedInPdfTabCapture.pendingTabId);
+                    if (pendingTab.url && this.isLinkedInPdfUrl(pendingTab.url)) {
+                        this.linkedInPdfTabCapture.capturedTabId = pendingTab.id;
+                        this.linkedInPdfTabCapture.capturedUrl = pendingTab.url;
+                        break;
+                    }
+                } catch (e) {
+                    // Pending tab no longer exists
+                }
+            }
+
+            await new Promise(resolve => setTimeout(resolve, 500));
+            attempts++;
+        }
+
+        // Check if we captured a tab
+        if (!this.linkedInPdfTabCapture?.capturedUrl || !this.linkedInPdfTabCapture?.capturedTabId) {
+            console.warn('[Background] No LinkedIn PDF tab was captured');
+            this.linkedInPdfTabCapture = null;
+            return { success: false, error: 'No PDF tab captured' };
+        }
+
+        const { capturedTabId, capturedUrl } = this.linkedInPdfTabCapture;
+
+        try {
+            // Fetch the PDF
+            const response = await fetch(capturedUrl);
+
+            if (!response.ok) {
+                throw new Error(`HTTP error! status: ${response.status}`);
+            }
+
+            const blob = await response.blob();
+
+            // Convert blob to base64
+            const reader = new FileReader();
+            const base64Promise = new Promise((resolve, reject) => {
+                reader.onloadend = () => {
+                    const dataUrl = reader.result;
+                    const base64 = dataUrl.split(',')[1];
+                    resolve(base64);
+                };
+                reader.onerror = reject;
+            });
+            reader.readAsDataURL(blob);
+
+            const resumeBase64 = await base64Promise;
+
+            // Close the PDF tab
+            try {
+                await chrome.tabs.remove(capturedTabId);
+            } catch (closeError) {
+                // Tab may have already been closed
+            }
+
+            // Also close pending tab if it's different (in case of duplicate tabs)
+            const pendingTabId = this.linkedInPdfTabCapture?.pendingTabId;
+            if (pendingTabId && pendingTabId !== capturedTabId) {
+                try {
+                    await chrome.tabs.remove(pendingTabId);
+                } catch (closeError) {
+                    // Tab may have already been closed or doesn't exist
+                }
+            }
+
+            // Reset capture state
+            this.linkedInPdfTabCapture = null;
+
+            return { success: true, resumeBase64: resumeBase64 };
+
+        } catch (error) {
+            console.error('[Background] Error fetching PDF:', error);
+
+            // Try to close the tab anyway
+            try {
+                await chrome.tabs.remove(capturedTabId);
+            } catch (closeError) {
+                // Ignore
+            }
+
+            this.linkedInPdfTabCapture = null;
+            return { success: false, error: error.message };
+        }
     }
 
     // Session storage helpers for dashboard tab management
@@ -121,49 +307,38 @@ class BackgroundService {
     async setDashboardTabId(tabId) {
         try {
             await chrome.storage.session.set({ dashboardTabId: tabId });
-            console.log('[Background] Dashboard tab ID saved to session storage:', tabId);
         } catch (error) {
-            console.error('[Background] Error saving dashboard tab ID to session storage:', error);
+            console.error('[Background] Error saving dashboard tab ID:', error);
         }
     }
 
     async clearDashboardTabId() {
         try {
             await chrome.storage.session.remove('dashboardTabId');
-            console.log('[Background] Dashboard tab ID cleared from session storage');
         } catch (error) {
-            console.error('[Background] Error clearing dashboard tab ID from session storage:', error);
+            console.error('[Background] Error clearing dashboard tab ID:', error);
         }
     }
 
     async openOrFocusDashboard() {
         try {
-            console.log('[Background] Opening or focusing dashboard...');
-
             // Check if dashboard tab exists in session storage and is still valid
             const storedTabId = await this.getDashboardTabId();
-            console.log('[Background] Stored dashboard tab ID:', storedTabId);
 
             if (storedTabId) {
                 try {
-                    console.log('[Background] Checking if stored tab still exists...');
                     const tab = await chrome.tabs.get(storedTabId);
-                    console.log('[Background] Found existing dashboard tab:', { id: tab.id, url: tab.url });
-
                     // Tab exists, focus it
                     await chrome.tabs.update(storedTabId, { active: true });
                     await chrome.windows.update(tab.windowId, { focused: true });
-                    console.log('[Background] Focused existing dashboard tab');
                     return;
                 } catch (error) {
-                    console.log('[Background] Stored tab no longer exists, will create new one');
                     // Tab doesn't exist anymore, clear the reference
                     await this.clearDashboardTabId();
                 }
             }
 
             // Create new dashboard tab
-            console.log('[Background] Creating new dashboard tab...');
             const dashboardUrl = chrome.runtime.getURL('dashboard.html');
             const tab = await chrome.tabs.create({
                 url: dashboardUrl,
@@ -171,15 +346,12 @@ class BackgroundService {
             });
 
             await this.setDashboardTabId(tab.id);
-            console.log('[Background] Created new dashboard tab:', tab.id);
         } catch (error) {
             console.error('[Background] Error opening dashboard:', error);
         }
     }
 
     async handleMessage(message, sender, sendResponse) {
-        console.log('[Background] Received message:', message.type);
-
         try {
             switch (message.type) {
                 // ADD THIS NEW CASE
@@ -409,7 +581,6 @@ class BackgroundService {
 
                 case 'LINKEDIN_PROFILE_SCRAPED':
                     try {
-                        console.log('[Background] Received scraped LinkedIn profile:', message.data.name);
                         await this.handleLinkedInProfileScraped(message.data);
                         sendResponse({ success: true });
                     } catch (error) {
@@ -420,7 +591,6 @@ class BackgroundService {
 
                 case 'LINKEDIN_SCRAPING_PROGRESS':
                     try {
-                        // Forward progress updates to dashboard
                         await this.broadcastToDashboard({
                             type: 'LINKEDIN_SCRAPING_PROGRESS',
                             status: message.status,
@@ -428,19 +598,46 @@ class BackgroundService {
                         });
                         sendResponse({ success: true });
                     } catch (error) {
-                        console.error('[Background] Error forwarding LinkedIn scraping progress:', error);
                         sendResponse({ success: false, error: error.message });
                     }
                     break;
 
                 case 'GET_ROLES_FOR_OVERLAY':
                     try {
-                        console.log('[Background] Fetching roles for LinkedIn overlay');
                         const roles = await apiService.getRoles();
                         sendResponse({ success: true, roles: roles });
                     } catch (error) {
                         console.error('[Background] Error fetching roles for overlay:', error);
                         sendResponse({ success: false, error: error.message, roles: [] });
+                    }
+                    break;
+
+                case 'LINKEDIN_DOWNLOAD_RESUME':
+                    // Handle resume download from LinkedIn's new UI (modal-based flow)
+                    // We set up monitoring, return ready status, then content script clicks Download
+                    try {
+                        this.linkedInPdfTabCapture = {
+                            active: true,
+                            startTime: Date.now(),
+                            capturedTabId: null,
+                            capturedUrl: null,
+                            pendingTabId: null
+                        };
+                        sendResponse({ success: true, ready: true });
+                    } catch (error) {
+                        console.error('[Background] Error setting up PDF monitoring:', error);
+                        sendResponse({ success: false, error: error.message });
+                    }
+                    break;
+
+                case 'LINKEDIN_CAPTURE_PDF_TAB':
+                    // Called after content script clicks Download button
+                    try {
+                        const result = await this.handleLinkedInPdfTabCapture(sender.tab.id);
+                        sendResponse(result);
+                    } catch (error) {
+                        console.error('[Background] Error capturing PDF tab:', error);
+                        sendResponse({ success: false, error: error.message });
                     }
                     break;
 
@@ -479,10 +676,8 @@ class BackgroundService {
             if (dashboardTabId) {
                 try {
                     await chrome.tabs.sendMessage(dashboardTabId, message);
-                    console.log(`[Background] Broadcast to dashboard: ${message.type}`);
                 } catch (error) {
-                    console.warn(`[Background] Could not send message to dashboard. It might be closed or reloading.`);
-                    // Clear invalid dashboard tab ID
+                    // Dashboard might be closed or reloading - clear invalid tab ID
                     await this.clearDashboardTabId();
                 }
             }
@@ -1474,12 +1669,7 @@ class BackgroundService {
         try {
             const { roleId, jobId, name, headline, location, profileUrl, resumeBase64 } = profileData;
 
-            console.log(`[Background] Processing LinkedIn profile: ${name}`);
-            console.log(`[Background] Profile URL: ${profileUrl}`);
-            console.log(`[Background] Job ID: ${jobId || 'None'}`);
-
             // Prepare data for backend API submission
-            // Match the backend's expected schema (same as Naukri for now)
             const submissionData = {
                 role_id: roleId,
                 candidate_name: name,
@@ -1494,12 +1684,8 @@ class BackgroundService {
                 }
             };
 
-            console.log('[Background] Submitting LinkedIn profile to backend API...');
-
-            // Submit to backend API using the generic submit method
+            // Submit to backend API
             const response = await apiService.submitLinkedInProfile(submissionData);
-
-            console.log(`[Background] Successfully submitted ${name} to analysis queue. Queue item ID: ${response.queue_item_id}`);
 
             // Broadcast success to dashboard
             await this.broadcastToDashboard({
@@ -1531,22 +1717,14 @@ class BackgroundService {
 
     async recoverFromRestart() {
         try {
-            console.log('[Background] Service worker restarted - checking for legacy local data...');
-
+            // Check for and clear any legacy local data (backend handles all processing now)
             const result = await chrome.storage.local.get(['analysisQueue', 'analysisResults', 'failedItems']);
             const queue = result.analysisQueue || [];
             const results = result.analysisResults || [];
             const failed = result.failedItems || [];
 
             if (queue.length > 0 || results.length > 0 || failed.length > 0) {
-                console.log(`[Background] Found legacy local data: ${queue.length} queue items, ${results.length} results, ${failed.length} failed items`);
-                console.log('[Background] Clearing legacy local data - all data now managed by backend');
-
-                // Clear the old data to avoid confusion
                 await chrome.storage.local.remove(['analysisQueue', 'analysisResults', 'failedItems']);
-                console.log('[Background] Legacy local data cleared');
-            } else {
-                console.log('[Background] No legacy data found - backend handles all processing');
             }
         } catch (error) {
             console.error('[Background] Error during restart recovery:', error);
