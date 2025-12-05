@@ -3129,6 +3129,62 @@ div[style*="linear-gradient(135deg, #dbeafe"]::before {
     color: #6366f1;
 }
 
+/* Pagination Page Numbers */
+.pagination-controls {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    margin-top: 24px;
+    padding: 16px;
+    flex-wrap: wrap;
+}
+
+.page-numbers {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.page-number {
+    min-width: 36px;
+    height: 36px;
+    padding: 0 10px;
+    border: 1px solid #e2e8f0;
+    background: white;
+    color: #475569;
+    font-size: 14px;
+    font-weight: 500;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.page-number:hover:not(:disabled) {
+    background: #f1f5f9;
+    border-color: #6366f1;
+    color: #6366f1;
+}
+
+.page-number.active {
+    background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+    color: white;
+    border-color: #6366f1;
+    cursor: default;
+    font-weight: 600;
+}
+
+.page-number:disabled {
+    cursor: default;
+}
+
+.page-ellipsis {
+    color: #94a3b8;
+    font-size: 14px;
+    padding: 0 4px;
+    user-select: none;
+}
+
 /* Responsive Adjustments */
 @media (max-width: 768px) {
     .linkedin-btn {
@@ -3139,5 +3195,26 @@ div[style*="linear-gradient(135deg, #dbeafe"]::before {
     .source-badge {
         font-size: 10px;
         padding: 3px 8px;
+    }
+
+    .pagination-controls {
+        gap: 8px;
+    }
+
+    .page-numbers {
+        order: 3;
+        width: 100%;
+        justify-content: center;
+        margin-top: 8px;
+    }
+
+    .page-number {
+        min-width: 32px;
+        height: 32px;
+        font-size: 13px;
+    }
+
+    #page-info {
+        font-size: 13px;
     }
 }

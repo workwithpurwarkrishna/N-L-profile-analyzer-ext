@@ -256,6 +256,11 @@ class Dashboard {
                 if (cardElement) {
                     this.toggleAnalysisCard(cardElement.dataset.cardId, cardElement.dataset.analysisId, cardElement);
                 }
+            } else if (e.target.dataset.action === 'goto-page') {
+                const page = parseInt(e.target.dataset.page);
+                if (page && page !== this.currentPage) {
+                    this.loadPage(page);
+                }
             } else if (e.target.dataset.action === 'restore-candidate') {
                 const userId = e.target.dataset.userId;
                 const roleId = e.target.dataset.roleId;
@@ -4542,6 +4547,7 @@ class Dashboard {
         const prevBtn = document.getElementById('prev-page');
         const nextBtn = document.getElementById('next-page');
         const pageInfo = document.getElementById('page-info');
+        const pageNumbers = document.getElementById('page-numbers');
 
         if (!paginationControls || !prevBtn || !nextBtn || !pageInfo) return;
 
@@ -4561,6 +4567,65 @@ class Dashboard {
         // Enable/disable buttons
         prevBtn.disabled = this.currentPage === 1;
         nextBtn.disabled = this.currentPage >= totalPages;
+
+        // Generate page number buttons
+        if (pageNumbers) {
+            pageNumbers.innerHTML = this.generatePageNumbers(this.currentPage, totalPages);
+        }
+    }
+
+    /**
+     * Generate page number buttons with ellipsis for large page counts
+     */
+    generatePageNumbers(currentPage, totalPages) {
+        if (totalPages <= 1) return '';
+
+        const pages = [];
+        const maxVisiblePages = 7; // Maximum number of page buttons to show
+
+        if (totalPages <= maxVisiblePages) {
+            // Show all pages if total is small
+            for (let i = 1; i <= totalPages; i++) {
+                pages.push(i);
+            }
+        } else {
+            // Always show first page
+            pages.push(1);
+
+            if (currentPage > 3) {
+                pages.push('...');
+            }
+
+            // Show pages around current page
+            const start = Math.max(2, currentPage - 1);
+            const end = Math.min(totalPages - 1, currentPage + 1);
+
+            for (let i = start; i <= end; i++) {
+                if (!pages.includes(i)) {
+                    pages.push(i);
+                }
+            }
+
+            if (currentPage < totalPages - 2) {
+                pages.push('...');
+            }
+
+            // Always show last page
+            if (!pages.includes(totalPages)) {
+                pages.push(totalPages);
+            }
+        }
+
+        return pages.map(page => {
+            if (page === '...') {
+                return `<span class="page-ellipsis">...</span>`;
+            }
+            const isActive = page === currentPage;
+            return `<button class="page-number${isActive ? ' active' : ''}"
+                            data-action="goto-page"
+                            data-page="${page}"
+                            ${isActive ? 'disabled' : ''}>${page}</button>`;
+        }).join('');
     }
 
     /**
