@@ -4501,24 +4501,30 @@ class Dashboard {
     }
 
     async exportCandidatesCSV() {
-        if (this.filteredAnalyses.length === 0) {
-            alert('No candidates to export. Apply filters to see results.');
-            return;
-        }
-
         try {
-            console.log(`[Dashboard] Exporting ${this.filteredAnalyses.length} filtered candidates to CSV`);
+            // Get selected role from filter and find its ID
+            const selectedRoleName = document.getElementById('candidate-role-filter')?.value;
+            let roleId = null;
 
-            const csvContent = this.generateCandidateCSV();
-            const blob = new Blob([csvContent], { type: 'text/csv' });
-            const url = window.URL.createObjectURL(blob);
+            if (selectedRoleName) {
+                const role = this.roles.find(r => r.name === selectedRoleName);
+                if (role) {
+                    roleId = role.id;
+                }
+            }
 
+            console.log(`[Dashboard] Exporting candidates to CSV via backend API${roleId ? ` for role ID: ${roleId}` : ' (all roles)'}`);
+
+            // Call backend export endpoint
+            const csvBlob = await apiService.exportCSV(roleId);
+
+            // Create download link
+            const url = window.URL.createObjectURL(csvBlob);
             const a = document.createElement('a');
             a.href = url;
 
             // Generate filename with current filters
-            const selectedRole = document.getElementById('candidate-role-filter')?.value;
-            const rolePrefix = selectedRole ? `${selectedRole.replace(/[^a-zA-Z0-9]/g, '_')}_` : '';
+            const rolePrefix = selectedRoleName ? `${selectedRoleName.replace(/[^a-zA-Z0-9]/g, '_')}_` : '';
             const timestamp = new Date().toISOString().split('T')[0];
 
             a.download = `${rolePrefix}candidates_${timestamp}.csv`;
@@ -4532,77 +4538,6 @@ class Dashboard {
             console.error('[Dashboard] Error exporting CSV:', error);
             alert('Error exporting CSV: ' + error.message);
         }
-    }
-
-    generateCandidateCSV() {
-        // Define CSV headers
-        const headers = [
-            'Candidate Name',
-            'Role',
-            'Analysis Date',
-            'Overall Score',
-            'Must-Haves Excellent (≥4.8)',
-            'Must-Haves Good (3.0-4.7)',
-            'Must-Haves Low (<3.0)',
-            'Disqualifiers Count',
-            'Profile URL',
-            'Evaluation Summary',
-            'Must-Haves Details',
-            'Good-to-Haves Details',
-            'Disqualifiers',
-            'Key Findings',
-            'Missing Keywords'
-        ];
-
-        // Generate CSV rows
-        const rows = this.filteredAnalyses.map(analysis => {
-            const counts = this.calculateScoreCounts(analysis);
-            const analysisDate = new Date(analysis.analysisDate).toLocaleDateString();
-            const fullAnalysis = analysis.fullAnalysis || {};
-
-            // Format must-haves details
-            const mustHavesDetails = (fullAnalysis.mustHaves || [])
-                .map(item => `${item.criterion}: ${item.score}/5 - ${item.reasoning}`)
-                .join(' | ');
-
-            // Format good-to-haves details
-            const goodToHavesDetails = (fullAnalysis.goodToHaves || [])
-                .map(item => `${item.criterion}: ${item.score}/5 - ${item.reasoning}`)
-                .join(' | ');
-
-            // Format disqualifiers
-            const disqualifiers = (fullAnalysis.disqualifiers || [])
-                .map(item => `${item.criterion}: ${item.isPresent ? 'PRESENT' : 'NOT PRESENT'} - ${item.reasoning}`)
-                .join(' | ');
-
-            // Format key findings and missing keywords
-            const keyFindings = (fullAnalysis.keyFindings || []).join(' | ');
-            const missingKeywords = (fullAnalysis.missingKeywords || []).join(', ');
-
-            return [
-                analysis.userName || 'Unknown',
-                analysis.roleName || 'Unknown',
-                analysisDate,
-                analysis.score || 'N/A',
-                counts.green,
-                counts.yellow,
-                counts.red,
-                counts.disqualifiers,
-                analysis.profileUrl || 'N/A',
-                (fullAnalysis.evaluationSummary || 'No summary available').replace(/"/g, '""'),
-                mustHavesDetails.replace(/"/g, '""'),
-                goodToHavesDetails.replace(/"/g, '""'),
-                disqualifiers.replace(/"/g, '""'),
-                keyFindings.replace(/"/g, '""'),
-                missingKeywords.replace(/"/g, '""')
-            ];
-        });
-
-        // Convert to CSV format
-        const csvRows = [headers, ...rows];
-        return csvRows.map(row =>
-            row.map(field => `"${String(field).replace(/"/g, '""')}"`).join(',')
-        ).join('\n');
     }
 
     renderCandidateDatabase() {
