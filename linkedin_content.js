@@ -381,6 +381,265 @@
     return new Promise(resolve => setTimeout(resolve, ms));
   }
 
+  // ============================================================================
+  // PHASE 2: API-BASED SCRAPING FUNCTIONS
+  // ============================================================================
+
+  /**
+   * Extract CSRF token from JSESSIONID cookie
+   * @returns {string|null} - The CSRF token or null if not found
+   */
+  function getCsrfToken() {
+    const match = document.cookie.match(/JSESSIONID="([^"]+)"/);
+    const token = match ? match[1] : null;
+
+    if (!token) {
+      console.error('[LinkedIn Scraper] Failed to extract CSRF token - user may not be logged in');
+    }
+
+    return token;
+  }
+
+  /**
+   * Fetch all applicant URNs for a job using LinkedIn's GraphQL API
+   * @param {string} jobId - The LinkedIn job ID
+   * @param {string} csrfToken - The CSRF token for authentication
+   * @returns {Promise<Array<string>>} - Array of applicant URNs
+   */
+  async function fetchAllApplicantUrns(jobId, csrfToken) {
+    console.log('[LinkedIn Scraper] Fetching all applicant URNs...');
+
+    const QUERY_ID_APPLICANTS = 'voyagerHiringDashJobApplications.5d1b267aefd65d434242bcbd94dcbf7e';
+    const COMMON_HEADERS = {
+      'accept': 'application/vnd.linkedin.normalized+json+2.1',
+      'csrf-token': csrfToken,
+      'x-li-lang': 'en_US',
+      'x-restli-protocol-version': '2.0.0'
+    };
+
+    let allUrns = [];
+    let start = 0;
+    const count = 40;
+    let hasMore = true;
+
+    while (hasMore) {
+      const jobUrn = `urn:li:fsd_jobPosting:${jobId}`;
+      const variables = `(start:${start},count:${count},jobPosting:${encodeURIComponent(jobUrn)},sortType:APPLIED_DATE,sortOrder:DESCENDING,ratings:List(UNRATED,GOOD_FIT,MAYBE,NOT_A_FIT))`;
+      const url = `https://www.linkedin.com/voyager/api/graphql?variables=${variables}&queryId=${QUERY_ID_APPLICANTS}`;
+
+      try {
+        const response = await fetch(url, { headers: COMMON_HEADERS });
+
+        if (!response.ok) {
+          console.error(`[LinkedIn Scraper] HTTP ${response.status} error fetching applicants`);
+          throw new Error(`HTTP ${response.status}`);
+        }
+
+        const json = await response.json();
+        const criteriaData = json.data?.data?.hiringDashJobApplicationsByCriteria;
+        const elements = criteriaData?.['*elements'] || [];
+
+        if (elements.length === 0) {
+          hasMore = false;
+        } else {
+          allUrns.push(...elements);
+          start += count;
+          await sleep(1000);
+        }
+      } catch (err) {
+        console.error('[LinkedIn Scraper] Error fetching applicants:', err);
+        hasMore = false;
+      }
+    }
+
+    console.log(`[LinkedIn Scraper] Found ${allUrns.length} total applicants`);
+    return allUrns;
+  }
+
+  /**
+   * Fetch applicant details and resumes in batches with virus scan retry logic
+   * @param {Array<string>} applicantUrns - Array of applicant URNs
+   * @param {string} jobId - The LinkedIn job ID
+   * @param {string} csrfToken - The CSRF token for authentication
+   * @returns {Promise<Array<Object>>} - Array of applicant data objects
+   */
+  async function fetchApplicantDetails(applicantUrns, jobId, csrfToken) {
+    console.log('[LinkedIn Scraper] Fetching applicant details and resumes...');
+
+    const QUERY_ID_RESUME = 'voyagerHiringDashJobApplications.2728b3cc3eafcf1202869d5fb1d488e3';
+    const MAX_SCAN_RETRIES = 10;
+    const BATCH_SIZE = 10;
+    const COMMON_HEADERS = {
+      'accept': 'application/vnd.linkedin.normalized+json+2.1',
+      'csrf-token': csrfToken,
+      'x-li-lang': 'en_US',
+      'x-restli-protocol-version': '2.0.0'
+    };
+
+    let finalResults = [];
+    const totalBatches = Math.ceil(applicantUrns.length / BATCH_SIZE);
+
+    for (let i = 0; i < applicantUrns.length; i += BATCH_SIZE) {
+      const batchNumber = Math.floor(i / BATCH_SIZE) + 1;
+
+      let pendingUrns = applicantUrns.slice(i, i + BATCH_SIZE);
+      let attempt = 0;
+
+      while (pendingUrns.length > 0 && attempt < MAX_SCAN_RETRIES) {
+        const encodedBatch = pendingUrns.map(urn => encodeURIComponent(urn));
+        const listStr = `List(${encodedBatch.join(',')})`;
+        const variables = `(jobApplicationUrns:${listStr})`;
+        const url = `https://www.linkedin.com/voyager/api/graphql?variables=${variables}&queryId=${QUERY_ID_RESUME}`;
+
+        try {
+          const response = await fetch(url, { headers: COMMON_HEADERS });
+
+          if (!response.ok) {
+            console.error(`[LinkedIn Scraper] Batch ${batchNumber} failed: HTTP ${response.status}`);
+            break;
+          }
+
+          const json = await response.json();
+
+          // Create lookup map for quick access
+          const includedMap = new Map();
+          (json.included || []).forEach(item => {
+            if (item.entityUrn) includedMap.set(item.entityUrn, item);
+          });
+
+          let nextRoundUrns = [];
+
+          // Process each URN in the batch
+          for (const appUrn of pendingUrns) {
+            const appObj = includedMap.get(appUrn);
+
+            // Default values
+            let data = {
+              jobId: jobId,
+              applicantUrn: appUrn,
+              name: 'Unknown',
+              headline: '',
+              location: '',
+              profileUrl: '',
+              email: '', // Extracted but not sent to backend yet
+              phone: '', // Extracted but not sent to backend yet
+              resumeStatus: 'NO_RESUME_FOUND',
+              downloadUrl: null
+            };
+
+            let isScanning = false;
+
+            if (appObj) {
+              // Extract contact info (for future use)
+              if (appObj.contactEmail) data.email = appObj.contactEmail;
+              if (appObj.contactPhoneNumber?.number) data.phone = appObj.contactPhoneNumber.number;
+
+              // Extract profile info
+              const profileUrn = appObj['*applicantProfile'];
+              if (profileUrn) {
+                const profileObj = includedMap.get(profileUrn);
+                if (profileObj) {
+                  data.name = `${profileObj.firstName || ''} ${profileObj.lastName || ''}`.trim() || 'Unknown';
+                  data.headline = profileObj.headline || '';
+
+                  if (profileObj.publicIdentifier) {
+                    data.profileUrl = `https://www.linkedin.com/in/${profileObj.publicIdentifier}`;
+                  }
+
+                  // Extract location
+                  const geoUrn = profileObj.geoLocation?.['*geo'];
+                  if (geoUrn) {
+                    const geoObj = includedMap.get(geoUrn);
+                    if (geoObj) data.location = geoObj.defaultLocalizedName || '';
+                  }
+                }
+              }
+
+              // Extract resume info
+              const resumeUrn = appObj.jobApplicationResume?.['*elements']?.[0];
+              if (resumeUrn) {
+                const resumeObj = includedMap.get(resumeUrn);
+                if (resumeObj) {
+                  data.resumeStatus = resumeObj.virusScanStatus || 'UNKNOWN';
+
+                  if (resumeObj.downloadUrl) {
+                    data.downloadUrl = resumeObj.downloadUrl;
+                    data.resumeStatus = 'RESUME_READY';
+                  } else if (data.resumeStatus === 'RESUME_VIRUS_SCAN_IN_PROGRESS' || data.resumeStatus === 'SCANNING') {
+                    isScanning = true;
+                  }
+                }
+              }
+            }
+
+            if (isScanning) {
+              nextRoundUrns.push(appUrn);
+            } else {
+              finalResults.push(data);
+            }
+          }
+
+          pendingUrns = nextRoundUrns;
+
+          if (pendingUrns.length > 0) {
+            attempt++;
+            console.log(`[LinkedIn Scraper] Waiting for virus scan on ${pendingUrns.length} files (attempt ${attempt}/${MAX_SCAN_RETRIES})...`);
+            await sleep(4000);
+          }
+
+        } catch (err) {
+          console.error(`[LinkedIn Scraper] Error in batch ${batchNumber}:`, err);
+          break;
+        }
+      }
+
+      // Handle stuck files
+      if (pendingUrns.length > 0) {
+        console.warn(`[LinkedIn Scraper] ${pendingUrns.length} files stuck in scanning - skipping`);
+        pendingUrns.forEach(u => finalResults.push({
+          jobId: jobId,
+          applicantUrn: u,
+          name: 'Unknown',
+          headline: '',
+          location: '',
+          profileUrl: '',
+          resumeStatus: 'STUCK_IN_SCANNING',
+          downloadUrl: null
+        }));
+      }
+    }
+
+    console.log(`[LinkedIn Scraper] Fetched details for ${finalResults.length} applicants`);
+    return finalResults;
+  }
+
+  /**
+   * Download resume from LinkedIn URL and convert to base64
+   * @param {string} resumeUrl - The LinkedIn resume download URL
+   * @returns {Promise<string|null>} - Base64 encoded PDF or null on failure
+   */
+  async function downloadResumeAsBase64(resumeUrl) {
+    try {
+      const response = await fetch(resumeUrl);
+
+      if (!response.ok) {
+        console.error(`[LinkedIn Scraper] Failed to download resume: HTTP ${response.status}`);
+        return null;
+      }
+
+      const blob = await response.blob();
+      const base64 = await blobToBase64(blob);
+      return base64;
+    } catch (error) {
+      console.error('[LinkedIn Scraper] Error downloading resume:', error);
+      return null;
+    }
+  }
+
+  // ============================================================================
+  // END OF PHASE 2 API FUNCTIONS
+  // ============================================================================
+
   /**
    * Find "Load more" button by text content
    */
@@ -857,7 +1116,7 @@
   }
 
   /**
-   * Main scraping orchestrator
+   * Main scraping orchestrator - API-based (Phase 2)
    */
   async function startScraping() {
     if (isScrapingActive) {
@@ -870,19 +1129,120 @@
       return;
     }
 
+    if (!currentJobId) {
+      console.error('[LinkedIn Scraper] No job ID available for scraping');
+      updateOverlayStatus('❌ Error: No job ID found', true);
+      return;
+    }
+
     isScrapingActive = true;
     scrapedCount = 0;
     errorCount = 0;
 
-    console.log(`[LinkedIn Scraper] Starting analysis for role ID ${currentRoleId}...`);
+    console.log(`[LinkedIn Scraper] Starting API-based analysis for role ${currentRoleId}, job ${currentJobId}...`);
     await sendProgressUpdate('started');
 
     try {
-      await scrapeAllTabs();
+      // Step 1: Extract CSRF token
+      const csrfToken = getCsrfToken();
+      if (!csrfToken) {
+        throw new Error('Failed to extract CSRF token. Please ensure you are logged in to LinkedIn.');
+      }
+
+      // Step 2: Fetch all applicant URNs
+      const applicantUrns = await fetchAllApplicantUrns(currentJobId, csrfToken);
+
+      if (applicantUrns.length === 0) {
+        console.log('[LinkedIn Scraper] No applicants found for this job');
+        await sendProgressUpdate('completed', {
+          message: 'No applicants found'
+        });
+        return;
+      }
+
+      // Step 3: Fetch applicant details and resumes
+      const applicants = await fetchApplicantDetails(applicantUrns, currentJobId, csrfToken);
+
+      // Step 4: Download resumes and submit to backend
+      console.log(`[LinkedIn Scraper] Processing ${applicants.length} applicants...`);
+      updateOverlayStatus(`🔄 Processing ${applicants.length} applicants...`);
+
+      for (let i = 0; i < applicants.length; i++) {
+        const applicant = applicants[i];
+        const progress = `${i + 1}/${applicants.length}`;
+
+        console.log(`[LinkedIn Scraper] Processing ${progress}: ${applicant.name}`);
+
+        // Skip if no resume URL
+        if (!applicant.downloadUrl || applicant.resumeStatus === 'NO_RESUME_FOUND') {
+          console.log(`[LinkedIn Scraper] Skipping ${applicant.name} - No resume available`);
+          errorCount++;
+          await sendProgressUpdate('processing');
+          continue;
+        }
+
+        // Skip if stuck in scanning
+        if (applicant.resumeStatus === 'STUCK_IN_SCANNING') {
+          console.log(`[LinkedIn Scraper] Skipping ${applicant.name} - Resume stuck in virus scanning`);
+          errorCount++;
+          await sendProgressUpdate('processing');
+          continue;
+        }
+
+        try {
+          // Download resume
+          const resumeBase64 = await downloadResumeAsBase64(applicant.downloadUrl);
+
+          if (!resumeBase64) {
+            console.error(`[LinkedIn Scraper] Failed to download resume for ${applicant.name}`);
+            errorCount++;
+            await sendProgressUpdate('processing');
+            continue;
+          }
+
+          // Prepare profile data (same payload structure as before)
+          const profileData = {
+            roleId: currentRoleId,
+            jobId: currentJobId,
+            name: applicant.name,
+            headline: applicant.headline,
+            location: applicant.location,
+            profileUrl: applicant.profileUrl,
+            resumeBase64: resumeBase64
+            // Note: email and phone extracted but not included yet
+          };
+
+          // Submit to background script
+          const result = await sendToBackground({
+            type: 'LINKEDIN_PROFILE_SCRAPED',
+            data: profileData
+          });
+
+          if (result && result.success) {
+            console.log(`[LinkedIn Scraper] Successfully submitted ${applicant.name}`);
+            scrapedCount++;
+          } else {
+            console.error(`[LinkedIn Scraper] Failed to submit ${applicant.name}:`, result?.error);
+            errorCount++;
+          }
+
+          await sendProgressUpdate('processing');
+
+        } catch (error) {
+          console.error(`[LinkedIn Scraper] Error processing ${applicant.name}:`, error);
+          errorCount++;
+          await sendProgressUpdate('processing');
+        }
+
+        // Rate limiting between submissions
+        await sleep(500);
+      }
+
       console.log('[LinkedIn Scraper] Analysis completed successfully');
       await sendProgressUpdate('completed', {
         message: `Successfully scraped ${scrapedCount} profiles with ${errorCount} errors`
       });
+
     } catch (error) {
       console.error('[LinkedIn Scraper] Scraping error:', error);
       await sendProgressUpdate('error', {
