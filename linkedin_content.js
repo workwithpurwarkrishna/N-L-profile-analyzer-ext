@@ -48,9 +48,16 @@
    */
   async function initializeOverlay() {
     // Only show overlay on LinkedIn applicant pages
-    // URL pattern: https://www.linkedin.com/hiring/applicants/?applicationId=...&jobId=...
-    const isApplicantsPage = window.location.pathname.includes('/hiring/applicants') ||
-      (window.location.search.includes('jobId=') && window.location.search.includes('applicationId='));
+    // Supports multiple URL patterns:
+    // Pattern 1: https://www.linkedin.com/hiring/applicants/?applicationId=...&jobId=...
+    // Pattern 2: https://www.linkedin.com/hiring/jobs/{id}/applicants/...
+    const pathname = window.location.pathname;
+    const search = window.location.search;
+
+    const isApplicantsPage =
+      pathname.includes('/hiring/applicants') ||           // Pattern 1: Direct /hiring/applicants path
+      (pathname.includes('/hiring/jobs/') && pathname.includes('/applicants')) || // Pattern 2: /hiring/jobs/{id}/applicants
+      (search.includes('jobId=') && search.includes('applicationId=')); // Legacy query param check
 
     if (!isApplicantsPage) {
       console.log('[LinkedIn Scraper] Not on applicants page, skipping overlay');
@@ -69,6 +76,13 @@
 
     // Extract job ID from URL
     currentJobId = getJobIdFromUrl();
+
+    // Validate job ID extraction
+    if (!currentJobId) {
+      console.error('[LinkedIn Scraper] ❌ Critical: Job ID extraction failed');
+      alert('⚠️ LinkedIn Scraper Error\n\nCannot extract Job ID from the current URL.\n\nPlease ensure you are on a LinkedIn job applicants page.\n\nCheck the browser console for details.');
+      return;
+    }
   }
 
   /**
@@ -311,26 +325,49 @@
   });
 
   /**
-   * Extract jobId from URL query parameters
+   * Extract jobId from URL - supports both query parameter and path segment patterns
+   * Pattern 1: Query parameter (?jobId=4323560321)
+   * Pattern 2: Path segment (/hiring/jobs/4320470785/applicants)
    */
   function getJobIdFromUrl() {
     try {
+      const currentUrl = window.location.href;
+      let jobId = null;
+
+      // Pattern 1: Query parameter (?jobId=4323560321)
       const urlParams = new URLSearchParams(window.location.search);
-      // LinkedIn uses 'jobId' parameter in the URL
-      let jobId = urlParams.get('jobId');
+      jobId = urlParams.get('jobId');
 
       // Fallback: also check for 'jobPostingId' (older format)
       if (!jobId) {
         jobId = urlParams.get('jobPostingId');
       }
 
-      if (jobId) {
-        console.log(`[LinkedIn Scraper] ✅ Discovered Job ID: ${jobId}`);
-      } else {
-        console.log('[LinkedIn Scraper] ⚠️ No jobId found in URL parameters');
-        console.log('[LinkedIn Scraper] URL search params:', window.location.search);
+      // Pattern 2: Path segment (/hiring/jobs/4320470785/)
+      if (!jobId) {
+        const pathMatch = currentUrl.match(/\/hiring\/jobs\/(\d+)/);
+        if (pathMatch && pathMatch[1]) {
+          jobId = pathMatch[1];
+        }
       }
-      return jobId;
+
+      // Validation: Ensure job ID is a 10-digit number
+      if (jobId) {
+        const is10Digits = /^\d{10}$/.test(jobId);
+
+        if (is10Digits) {
+          console.log(`[LinkedIn Scraper] ✅ Discovered Job ID: ${jobId}`);
+          return jobId;
+        } else {
+          console.error(`[LinkedIn Scraper] ❌ Invalid Job ID format: "${jobId}" (expected 10 digits)`);
+          return null;
+        }
+      }
+
+      // No job ID found
+      console.error('[LinkedIn Scraper] ⚠️ No jobId found in URL');
+      console.error('[LinkedIn Scraper] URL:', currentUrl);
+      return null;
     } catch (error) {
       console.error('[LinkedIn Scraper] Could not extract jobId from URL:', error);
       return null;
