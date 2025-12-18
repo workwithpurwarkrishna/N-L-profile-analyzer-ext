@@ -405,6 +405,16 @@ class BackgroundService {
                     }
                     break;
 
+                case 'LINKEDIN_BULK_SUBMIT':
+                    try {
+                        const response = await this.handleLinkedInBulkSubmit(message.data);
+                        sendResponse({ success: true, response: response });
+                    } catch (error) {
+                        console.error('[Background] Error handling LinkedIn bulk submit:', error);
+                        sendResponse({ success: false, error: error.message });
+                    }
+                    break;
+
                 case 'LINKEDIN_SCRAPING_PROGRESS':
                     try {
                         await this.broadcastToDashboard({
@@ -1498,6 +1508,53 @@ class BackgroundService {
                 }
             });
 
+            throw error;
+        }
+    }
+
+    /**
+     * Handle bulk LinkedIn profile submissions
+     * Submits multiple profiles to backend API in a single request
+     */
+    async handleLinkedInBulkSubmit(data) {
+        try {
+            const { candidates } = data;
+
+            console.log(`[Background] Submitting bulk LinkedIn profiles: ${candidates.length} candidates`);
+
+            // Submit to bulk API endpoint
+            const response = await apiService.submitBulkAnalysis(candidates);
+
+            console.log(`[Background] Bulk submit response: ${response.submitted} submitted, ${response.failed} failed`);
+
+            // Broadcast success to dashboard for each submitted candidate
+            if (response.results && Array.isArray(response.results)) {
+                for (const result of response.results) {
+                    if (result.status === 'submitted') {
+                        await this.broadcastToDashboard({
+                            type: 'LINKEDIN_PROFILE_SUBMITTED',
+                            data: {
+                                name: result.candidate_name,
+                                profileUrl: result.linkedin_profile_url,
+                                queueItemId: result.queue_item_id
+                            }
+                        });
+                    } else if (result.status === 'failed') {
+                        await this.broadcastToDashboard({
+                            type: 'LINKEDIN_PROFILE_ERROR',
+                            data: {
+                                name: result.candidate_name,
+                                error: result.message || 'Submission failed'
+                            }
+                        });
+                    }
+                }
+            }
+
+            return response;
+
+        } catch (error) {
+            console.error('[Background] Error submitting LinkedIn bulk profiles:', error);
             throw error;
         }
     }

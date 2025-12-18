@@ -720,78 +720,105 @@
       // Step 3: Fetch applicant details and resumes
       const applicants = await fetchApplicantDetails(applicantUrns, currentJobId, csrfToken);
 
-      // Step 4: Download resumes and submit to backend
-      console.log(`[LinkedIn Scraper] Processing ${applicants.length} applicants...`);
+      // Step 4: Download resumes and submit in bulk chunks
+      console.log(`[LinkedIn Scraper] Processing ${applicants.length} applicants in bulk chunks...`);
       updateOverlayStatus(`🔄 Processing ${applicants.length} applicants...`);
 
-      for (let i = 0; i < applicants.length; i++) {
-        const applicant = applicants[i];
-        const progress = `${i + 1}/${applicants.length}`;
+      const CHUNK_SIZE = 25;
+      let processedCount = 0;
 
-        console.log(`[LinkedIn Scraper] Processing ${progress}: ${applicant.name}`);
+      for (let i = 0; i < applicants.length; i += CHUNK_SIZE) {
+        const chunk = applicants.slice(i, i + CHUNK_SIZE);
+        console.log(`[LinkedIn Scraper] Processing chunk ${Math.floor(i / CHUNK_SIZE) + 1}/${Math.ceil(applicants.length / CHUNK_SIZE)}`);
 
-        // Skip if no resume URL
-        if (!applicant.downloadUrl || applicant.resumeStatus === 'NO_RESUME_FOUND') {
-          console.log(`[LinkedIn Scraper] Skipping ${applicant.name} - No resume available`);
-          errorCount++;
-          await sendProgressUpdate('processing');
-          continue;
-        }
+        // Build bulk payload for this chunk
+        let bulkPayload = [];
 
-        // Skip if stuck in scanning
-        if (applicant.resumeStatus === 'STUCK_IN_SCANNING') {
-          console.log(`[LinkedIn Scraper] Skipping ${applicant.name} - Resume stuck in virus scanning`);
-          errorCount++;
-          await sendProgressUpdate('processing');
-          continue;
-        }
+        for (let applicant of chunk) {
+          processedCount++;
 
-        try {
-          // Download resume
-          const resumeBase64 = await downloadResumeAsBase64(applicant.downloadUrl);
-
-          if (!resumeBase64) {
-            console.error(`[LinkedIn Scraper] Failed to download resume for ${applicant.name}`);
+          // Skip if no resume URL
+          if (!applicant.downloadUrl || applicant.resumeStatus === 'NO_RESUME_FOUND') {
+            console.log(`[LinkedIn Scraper] Skipping ${applicant.name} - No resume available`);
             errorCount++;
-            await sendProgressUpdate('processing');
             continue;
           }
 
-          // Prepare profile data (same payload structure as before)
-          const profileData = {
-            roleId: currentRoleId,
-            jobId: currentJobId,
-            name: applicant.name,
-            headline: applicant.headline,
-            location: applicant.location,
-            profileUrl: applicant.profileUrl,
-            resumeBase64: resumeBase64
-            // Note: email and phone extracted but not included yet
-          };
-
-          // Submit to background script
-          const result = await sendToBackground({
-            type: 'LINKEDIN_PROFILE_SCRAPED',
-            data: profileData
-          });
-
-          if (result && result.success) {
-            console.log(`[LinkedIn Scraper] Successfully submitted ${applicant.name}`);
-            scrapedCount++;
-          } else {
-            console.error(`[LinkedIn Scraper] Failed to submit ${applicant.name}:`, result?.error);
+          // Skip if stuck in scanning
+          if (applicant.resumeStatus === 'STUCK_IN_SCANNING') {
+            console.log(`[LinkedIn Scraper] Skipping ${applicant.name} - Resume stuck in virus scanning`);
             errorCount++;
+            continue;
           }
 
-          await sendProgressUpdate('processing');
+          try {
+            // Download resume
+            const resumeBase64 = await downloadResumeAsBase64(applicant.downloadUrl);
 
-        } catch (error) {
-          console.error(`[LinkedIn Scraper] Error processing ${applicant.name}:`, error);
-          errorCount++;
-          await sendProgressUpdate('processing');
+            if (!resumeBase64) {
+              console.error(`[LinkedIn Scraper] Failed to download resume for ${applicant.name}`);
+              errorCount++;
+              continue;
+            }
+
+            // Add to bulk payload
+            bulkPayload.push({
+              candidate_name: applicant.name,
+              pdf_base64: resumeBase64,
+              role_id: currentRoleId,
+              source_type: 'linkedin',
+              linkedin_profile_url: applicant.profileUrl,
+              headline: applicant.headline,
+              location: applicant.location,
+              job_id: currentJobId
+            });
+
+          } catch (error) {
+            console.error(`[LinkedIn Scraper] Error processing ${applicant.name}:`, error);
+            errorCount++;
+          }
         }
 
-        // Rate limiting between submissions
+        // Submit this chunk if we have any candidates
+        if (bulkPayload.length > 0) {
+          try {
+            console.log(`[LinkedIn Scraper] Submitting bulk chunk with ${bulkPayload.length} candidates...`);
+
+            const result = await sendToBackground({
+              type: 'LINKEDIN_BULK_SUBMIT',
+              data: {
+                candidates: bulkPayload
+              }
+            });
+
+            if (result && result.success) {
+              const submitted = result.response?.submitted || 0;
+              const failed = result.response?.failed || 0;
+
+              console.log(`[LinkedIn Scraper] Chunk submitted: ${submitted} succeeded, ${failed} failed`);
+              scrapedCount += submitted;
+              errorCount += failed;
+            } else {
+              console.error(`[LinkedIn Scraper] Bulk submit failed:`, result?.error);
+              errorCount += bulkPayload.length;
+            }
+
+          } catch (error) {
+            console.error(`[LinkedIn Scraper] Error submitting bulk chunk:`, error);
+            errorCount += bulkPayload.length;
+          }
+        }
+
+        // Explicit cleanup hint to GC
+        bulkPayload = null;
+
+        // Update progress
+        await sendProgressUpdate('processing', {
+          processed: processedCount,
+          total: applicants.length
+        });
+
+        // Small delay between chunks
         await sleep(500);
       }
 
