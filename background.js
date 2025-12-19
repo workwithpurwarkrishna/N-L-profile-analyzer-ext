@@ -1306,11 +1306,12 @@ class BackgroundService {
 
             // Build candidate object for batch submission
             const candidateData = {
-                naukri_user_id: profileData.userId,
                 candidate_name: profileData.candidateName,
-                naukri_profile_url: profileData.profileUrl,
+                pdf_base64: profileData.pdfBase64,
                 role_id: roleId,
-                pdf_base64: profileData.pdfBase64
+                source_type: 'naukri',
+                naukri_user_id: profileData.userId,
+                naukri_profile_url: profileData.profileUrl
             };
 
             // Add to batch array
