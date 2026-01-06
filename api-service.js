@@ -55,6 +55,22 @@ class ApiService {
     }
 
     /**
+     * Convert base64 string to Blob
+     * @param {string} base64 - Base64 encoded string
+     * @param {string} contentType - MIME type (default: application/pdf)
+     * @returns {Blob} - Binary blob
+     */
+    base64ToBlob(base64, contentType = 'application/pdf') {
+        const byteCharacters = atob(base64);
+        const byteNumbers = new Array(byteCharacters.length);
+        for (let i = 0; i < byteCharacters.length; i++) {
+            byteNumbers[i] = byteCharacters.charCodeAt(i);
+        }
+        const byteArray = new Uint8Array(byteNumbers);
+        return new Blob([byteArray], { type: contentType });
+    }
+
+    /**
      * Make an authenticated API request
      */
     async request(endpoint, options = {}) {
@@ -70,9 +86,14 @@ class ApiService {
 
         // Build headers
         const headers = {
-            'Content-Type': 'application/json',
             ...options.headers,
         };
+
+        // For FormData, don't set Content-Type (browser will set it with boundary)
+        // For regular JSON, set Content-Type
+        if (!(options.body instanceof FormData)) {
+            headers['Content-Type'] = 'application/json';
+        }
 
         // Add API key authentication if not skipped
         if (!options.skipAuth && this.apiKey) {
@@ -87,11 +108,15 @@ class ApiService {
         };
 
         // Add body for POST/PUT/PATCH
-        if (options.body && typeof options.body === 'object') {
-            requestOptions.body = JSON.stringify(options.body);
+        if (options.body) {
+            if (options.body instanceof FormData) {
+                // FormData is already in the right format
+                requestOptions.body = options.body;
+            } else if (typeof options.body === 'object') {
+                // Convert object to JSON string
+                requestOptions.body = JSON.stringify(options.body);
+            }
         }
-
-        console.log(`[API Service] ${requestOptions.method} ${endpoint}`);
 
         try {
             const response = await fetch(url, requestOptions);
@@ -133,7 +158,6 @@ class ApiService {
                 throw error;
             }
 
-            console.log(`[API Service] ✓ ${requestOptions.method} ${endpoint} succeeded`);
             return data;
 
         } catch (error) {
@@ -226,12 +250,38 @@ class ApiService {
      * Analysis API
      */
     async submitAnalysis(candidateData) {
-        return this.post(CONFIG.ENDPOINTS.ANALYSES.SUBMIT, {
-            naukri_user_id: candidateData.naukri_user_id,
-            candidate_name: candidateData.candidate_name,
-            profile_url: candidateData.profile_url,
+        // New API format: Multipart form-data with file upload
+        const formData = new FormData();
+
+        // Convert base64 PDF to Blob
+        const pdfBlob = this.base64ToBlob(candidateData.pdf_base64);
+        const filename = `${candidateData.candidate_name.replace(/[^a-zA-Z0-9]/g, '_')}.pdf`;
+        formData.append('file', pdfBlob, filename);
+
+        // Build metadata object (excluding pdf_base64)
+        const metadata = {
             role_id: candidateData.role_id,
-            pdf_base64: candidateData.pdf_base64,
+            candidate_name: candidateData.candidate_name,
+            source_type: candidateData.source_type || 'naukri',
+        };
+
+        // Add source-specific data
+        if (candidateData.source_type === 'naukri' || !candidateData.source_type) {
+            metadata.naukri_data = {
+                user_id: candidateData.naukri_user_id,
+                profile_url: candidateData.profile_url || candidateData.naukri_profile_url
+            };
+        } else if (candidateData.source_type === 'linkedin') {
+            metadata.linkedin_data = candidateData.linkedin_data;
+        }
+
+        // Append metadata as JSON string
+        formData.append('request_data', JSON.stringify(metadata));
+
+        // Use raw request method with FormData
+        return this.request(CONFIG.ENDPOINTS.ANALYSES.SUBMIT, {
+            method: 'POST',
+            body: formData
         });
     }
 
@@ -297,9 +347,19 @@ class ApiService {
         return this.get(CONFIG.ENDPOINTS.ANALYSES.DETAILS(analysisId));
     }
 
-    async exportCSV(roleId = null) {
-        const params = roleId ? `?role_id=${roleId}` : '';
-        const endpoint = `${CONFIG.ENDPOINTS.ANALYSES.EXPORT_CSV}${params}`;
+    async exportCSV(filters = {}) {
+        const params = new URLSearchParams();
+
+        // Add all provided filters to query params
+        Object.keys(filters).forEach(key => {
+            const value = filters[key];
+            if (value !== null && value !== undefined && value !== '') {
+                params.append(key, value);
+            }
+        });
+
+        const queryString = params.toString();
+        const endpoint = `${CONFIG.ENDPOINTS.ANALYSES.EXPORT_CSV}${queryString ? '?' + queryString : ''}`;
         return this.get(endpoint);
     }
 
@@ -361,8 +421,6 @@ class ApiService {
      * @param {string} profileData.linkedin_data.location - LinkedIn location (optional)
      */
     async submitLinkedInProfile(profileData) {
-        console.log('[API Service] Submitting LinkedIn profile for analysis');
-
         // Validate required fields
         if (!profileData.role_id) {
             throw new Error('role_id is required');
@@ -383,15 +441,8 @@ class ApiService {
             source_type: 'linkedin'
         };
 
-        console.log('[API Service] Submitting with data:', {
-            role_id: submissionData.role_id,
-            candidate_name: submissionData.candidate_name,
-            source_type: submissionData.source_type,
-            has_pdf: !!submissionData.pdf_base64,
-            linkedin_data: submissionData.linkedin_data
-        });
-
-        return this.post(CONFIG.ENDPOINTS.ANALYSES.SUBMIT, submissionData);
+        // Use the generic submitAnalysis method which now handles multipart
+        return this.submitAnalysis(submissionData);
     }
 
     /**
@@ -402,8 +453,6 @@ class ApiService {
      * @returns {Promise<Object>} - Response with already_analyzed and not_analyzed arrays
      */
     async checkLinkedInAnalyzed(roleId, profileUrls, includePending = true) {
-        console.log('[API Service] Checking LinkedIn analyzed status for', profileUrls.length, 'profiles');
-
         return this.post(CONFIG.ENDPOINTS.CANDIDATES.CHECK_ANALYZED, {
             role_id: roleId,
             linkedin_profile_urls: profileUrls,
@@ -432,7 +481,6 @@ class ApiService {
             throw new Error('Either naukri_user_ids or linkedin_profile_urls must be provided');
         }
 
-        console.log('[API Service] Checking bulk status for role', roleId);
         return this.post(CONFIG.ENDPOINTS.CANDIDATES.STATUS_CHECK, requestData);
     }
 
@@ -445,8 +493,6 @@ class ApiService {
      * @param {string} data.naukri_user_id - Naukri user ID (if Naukri)
      */
     async manageLinkedInRejection(linkedInProfileUrl, roleId, rejectionStatus) {
-        console.log('[API Service] Managing LinkedIn candidate rejection');
-
         return this.post(CONFIG.ENDPOINTS.CANDIDATES.REJECTION, {
             linkedin_profile_url: linkedInProfileUrl,
             role_id: roleId,
@@ -469,7 +515,6 @@ class ApiService {
         const encodedIdentifier = encodeURIComponent(identifier);
         const endpoint = `${CONFIG.ENDPOINTS.CANDIDATES.HISTORY(encodedIdentifier)}?${params.toString()}`;
 
-        console.log('[API Service] Getting candidate history for', identifier);
         return this.get(endpoint);
     }
 
@@ -508,8 +553,6 @@ class ApiService {
         const abortController = new AbortController();
         let isClosed = false;
 
-        console.log('[API Service] Opening SSE connection to queue summary stream');
-
         try {
             const response = await fetch(url, {
                 method: 'GET',
@@ -525,8 +568,6 @@ class ApiService {
                 throw new Error(`HTTP ${response.status}: ${errorText || response.statusText}`);
             }
 
-            console.log('[API Service] ✅ SSE connection established, waiting for events...');
-
             // Process the SSE stream
             const reader = response.body.getReader();
             const decoder = new TextDecoder();
@@ -539,7 +580,6 @@ class ApiService {
                         const { done, value } = await reader.read();
 
                         if (done) {
-                            console.log('[API Service] SSE stream ended');
                             if (handlers.onClose) handlers.onClose({ reason: 'Stream ended' });
                             break;
                         }
@@ -553,12 +593,8 @@ class ApiService {
                         const messages = buffer.split(/\r\n\r\n|\n\n/);
                         buffer = messages.pop() || ''; // Keep incomplete message in buffer
 
-                        console.log('[API Service] Received', messages.length, 'complete SSE messages');
-
                         for (const message of messages) {
                             if (!message.trim()) continue;
-
-                            console.log('[API Service] Processing SSE message:', message);
 
                             // Parse SSE message format
                             // Split by \r\n or \n to handle both line ending styles
@@ -584,15 +620,11 @@ class ApiService {
 
                             // Dispatch to appropriate handler
                             if (data) {
-                                console.log(`[API Service] SSE event: ${eventType}`, data);
-
                                 switch (eventType) {
                                     case 'queue-update':
                                         if (handlers.onQueueUpdate) handlers.onQueueUpdate(data);
                                         break;
                                     case 'parse_complete':
-                                        // Parse complete event (instant via Redis)
-                                        console.log('[API Service] Parse complete:', data);
                                         if (handlers.onTaskComplete) handlers.onTaskComplete(data);
                                         break;
                                     case 'analysis_complete':
@@ -609,10 +641,10 @@ class ApiService {
                                         break;
                                     case 'heartbeat':
                                         // Silent heartbeat - just keep connection alive
-                                        console.log('[API Service] Heartbeat received');
                                         break;
                                     default:
-                                        console.warn(`[API Service] Unknown SSE event type: ${eventType}`, data);
+                                        // Unknown event type - ignore
+                                        break;
                                 }
                             }
                         }
@@ -631,7 +663,6 @@ class ApiService {
             return {
                 close: () => {
                     if (!isClosed) {
-                        console.log('[API Service] Closing SSE connection');
                         isClosed = true;
                         abortController.abort();
                         reader.releaseLock().catch(() => { }); // Ignore errors on close
@@ -667,8 +698,6 @@ class ApiService {
         const abortController = new AbortController();
         let isClosed = false;
 
-        console.log('[API Service] Opening SSE connection to results stream');
-
         try {
             const response = await fetch(url, {
                 method: 'GET',
@@ -684,8 +713,6 @@ class ApiService {
                 throw new Error(`HTTP ${response.status}: ${errorText || response.statusText}`);
             }
 
-            console.log('[API Service] ✅ Results SSE connection established, waiting for events...');
-
             // Process the SSE stream
             const reader = response.body.getReader();
             const decoder = new TextDecoder();
@@ -698,7 +725,6 @@ class ApiService {
                         const { done, value } = await reader.read();
 
                         if (done) {
-                            console.log('[API Service] Results SSE stream ended');
                             if (handlers.onClose) handlers.onClose({ reason: 'Stream ended' });
                             break;
                         }
@@ -711,12 +737,8 @@ class ApiService {
                         const messages = buffer.split(/\r\n\r\n|\n\n/);
                         buffer = messages.pop() || ''; // Keep incomplete message in buffer
 
-                        console.log('[API Service] Received', messages.length, 'complete SSE messages from results stream');
-
                         for (const message of messages) {
                             if (!message.trim()) continue;
-
-                            console.log('[API Service] Processing results SSE message:', message.substring(0, 200));
 
                             // Parse SSE message format
                             const lines = message.split(/\r\n|\n/);
@@ -732,7 +754,6 @@ class ApiService {
                                     try {
                                         data = JSON.parse(dataStr);
                                     } catch (e) {
-                                        console.warn('[API Service] Failed to parse results SSE data:', dataStr);
                                         data = dataStr;
                                     }
                                 }
@@ -740,39 +761,27 @@ class ApiService {
 
                             // Dispatch to appropriate handler
                             if (data) {
-                                console.log(`[API Service] Results SSE event: ${eventType}`, Array.isArray(data) ? `${data.length} items` : data);
-
                                 switch (eventType) {
                                     case 'historical-analyses':
-                                        // Batch of analyses from last 30 mins
-                                        if (handlers.onHistoricalAnalyses) {
-                                            handlers.onHistoricalAnalyses(data);
-                                        }
+                                        if (handlers.onHistoricalAnalyses) handlers.onHistoricalAnalyses(data);
                                         break;
                                     case 'new-analysis':
-                                        // Single analysis just completed
-                                        if (handlers.onNewAnalysis) {
-                                            handlers.onNewAnalysis(data);
-                                        }
+                                        if (handlers.onNewAnalysis) handlers.onNewAnalysis(data);
                                         break;
                                     case 'ping':
-                                        // Heartbeat - keep connection alive
-                                        console.log('[API Service] Results SSE heartbeat received');
                                         if (handlers.onPing) handlers.onPing(data);
                                         break;
                                     case 'close':
-                                        // Server closing connection (5-min inactivity)
                                         if (handlers.onClose) handlers.onClose(data);
                                         isClosed = true;
                                         break;
                                     case 'error':
-                                        // Server error
-                                        console.error('[API Service] Results SSE error from server:', data);
+                                        console.error('[API Service] Results SSE error:', data);
                                         if (handlers.onError) handlers.onError(new Error(data.error || 'Server error'));
                                         isClosed = true;
                                         break;
                                     default:
-                                        console.warn(`[API Service] Unknown results SSE event type: ${eventType}`, data);
+                                        break;
                                 }
                             }
                         }
@@ -791,7 +800,6 @@ class ApiService {
             return {
                 close: () => {
                     if (!isClosed) {
-                        console.log('[API Service] Closing results SSE connection');
                         isClosed = true;
                         abortController.abort();
                         reader.releaseLock().catch(() => { }); // Ignore errors on close
@@ -802,7 +810,7 @@ class ApiService {
             };
 
         } catch (error) {
-            console.error('[API Service] Failed to establish results SSE connection:', error);
+            console.error('[API Service] Failed to establish SSE connection:', error);
             if (handlers.onError) handlers.onError(error);
             throw error;
         }

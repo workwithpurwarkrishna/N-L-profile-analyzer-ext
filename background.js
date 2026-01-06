@@ -102,10 +102,12 @@ class BackgroundService {
         // Handle queue watcher alarm to ensure pipeline resilience
         chrome.alarms.onAlarm.addListener((alarm) => {
             if (alarm.name === 'queue-watcher') {
-                console.log('[Background] Queue watcher alarm fired. No local processing needed');
+                // Alarm fired - no local processing needed (backend handles everything)
             }
         });
+
     }
+
 
     // Session storage helpers for dashboard tab management
     async getDashboardTabId() {
@@ -121,49 +123,38 @@ class BackgroundService {
     async setDashboardTabId(tabId) {
         try {
             await chrome.storage.session.set({ dashboardTabId: tabId });
-            console.log('[Background] Dashboard tab ID saved to session storage:', tabId);
         } catch (error) {
-            console.error('[Background] Error saving dashboard tab ID to session storage:', error);
+            console.error('[Background] Error saving dashboard tab ID:', error);
         }
     }
 
     async clearDashboardTabId() {
         try {
             await chrome.storage.session.remove('dashboardTabId');
-            console.log('[Background] Dashboard tab ID cleared from session storage');
         } catch (error) {
-            console.error('[Background] Error clearing dashboard tab ID from session storage:', error);
+            console.error('[Background] Error clearing dashboard tab ID:', error);
         }
     }
 
     async openOrFocusDashboard() {
         try {
-            console.log('[Background] Opening or focusing dashboard...');
-
             // Check if dashboard tab exists in session storage and is still valid
             const storedTabId = await this.getDashboardTabId();
-            console.log('[Background] Stored dashboard tab ID:', storedTabId);
 
             if (storedTabId) {
                 try {
-                    console.log('[Background] Checking if stored tab still exists...');
                     const tab = await chrome.tabs.get(storedTabId);
-                    console.log('[Background] Found existing dashboard tab:', { id: tab.id, url: tab.url });
-
                     // Tab exists, focus it
                     await chrome.tabs.update(storedTabId, { active: true });
                     await chrome.windows.update(tab.windowId, { focused: true });
-                    console.log('[Background] Focused existing dashboard tab');
                     return;
                 } catch (error) {
-                    console.log('[Background] Stored tab no longer exists, will create new one');
                     // Tab doesn't exist anymore, clear the reference
                     await this.clearDashboardTabId();
                 }
             }
 
             // Create new dashboard tab
-            console.log('[Background] Creating new dashboard tab...');
             const dashboardUrl = chrome.runtime.getURL('dashboard.html');
             const tab = await chrome.tabs.create({
                 url: dashboardUrl,
@@ -171,15 +162,12 @@ class BackgroundService {
             });
 
             await this.setDashboardTabId(tab.id);
-            console.log('[Background] Created new dashboard tab:', tab.id);
         } catch (error) {
             console.error('[Background] Error opening dashboard:', error);
         }
     }
 
     async handleMessage(message, sender, sendResponse) {
-        console.log('[Background] Received message:', message.type);
-
         try {
             switch (message.type) {
                 // ADD THIS NEW CASE
@@ -409,7 +397,6 @@ class BackgroundService {
 
                 case 'LINKEDIN_PROFILE_SCRAPED':
                     try {
-                        console.log('[Background] Received scraped LinkedIn profile:', message.data.name);
                         await this.handleLinkedInProfileScraped(message.data);
                         sendResponse({ success: true });
                     } catch (error) {
@@ -418,9 +405,18 @@ class BackgroundService {
                     }
                     break;
 
+                case 'LINKEDIN_BULK_SUBMIT':
+                    try {
+                        const response = await this.handleLinkedInBulkSubmit(message.data);
+                        sendResponse({ success: true, response: response });
+                    } catch (error) {
+                        console.error('[Background] Error handling LinkedIn bulk submit:', error);
+                        sendResponse({ success: false, error: error.message });
+                    }
+                    break;
+
                 case 'LINKEDIN_SCRAPING_PROGRESS':
                     try {
-                        // Forward progress updates to dashboard
                         await this.broadcastToDashboard({
                             type: 'LINKEDIN_SCRAPING_PROGRESS',
                             status: message.status,
@@ -428,14 +424,12 @@ class BackgroundService {
                         });
                         sendResponse({ success: true });
                     } catch (error) {
-                        console.error('[Background] Error forwarding LinkedIn scraping progress:', error);
                         sendResponse({ success: false, error: error.message });
                     }
                     break;
 
                 case 'GET_ROLES_FOR_OVERLAY':
                     try {
-                        console.log('[Background] Fetching roles for LinkedIn overlay');
                         const roles = await apiService.getRoles();
                         sendResponse({ success: true, roles: roles });
                     } catch (error) {
@@ -479,10 +473,8 @@ class BackgroundService {
             if (dashboardTabId) {
                 try {
                     await chrome.tabs.sendMessage(dashboardTabId, message);
-                    console.log(`[Background] Broadcast to dashboard: ${message.type}`);
                 } catch (error) {
-                    console.warn(`[Background] Could not send message to dashboard. It might be closed or reloading.`);
-                    // Clear invalid dashboard tab ID
+                    // Dashboard might be closed or reloading - clear invalid tab ID
                     await this.clearDashboardTabId();
                 }
             }
@@ -1314,11 +1306,12 @@ class BackgroundService {
 
             // Build candidate object for batch submission
             const candidateData = {
-                naukri_user_id: profileData.userId,
                 candidate_name: profileData.candidateName,
-                profile_url: profileData.profileUrl,
+                pdf_base64: profileData.pdfBase64,
                 role_id: roleId,
-                pdf_base64: profileData.pdfBase64
+                source_type: 'naukri',
+                naukri_user_id: profileData.userId,
+                naukri_profile_url: profileData.profileUrl
             };
 
             // Add to batch array
@@ -1357,11 +1350,17 @@ class BackgroundService {
             const response = await apiService.submitBulkAnalysis(batchData);
 
             // Handle the new response structure with individual results
+            // Response format: { submitted, failed, reason, queue_ids, results }
             // Count different status types for better reporting
             let alreadyAnalyzedCount = 0;
 
             if (response.submitted > 0) {
                 console.log(`[Background] ✓ Batch submission: ${response.submitted} submitted, ${response.failed} failed`);
+            }
+
+            // Log reason if there were failures
+            if (response.failed > 0 && response.reason) {
+                console.log(`[Background] Failure reason: ${response.reason}`);
             }
 
             // Log individual results for debugging
@@ -1468,12 +1467,7 @@ class BackgroundService {
         try {
             const { roleId, jobId, name, headline, location, profileUrl, resumeBase64 } = profileData;
 
-            console.log(`[Background] Processing LinkedIn profile: ${name}`);
-            console.log(`[Background] Profile URL: ${profileUrl}`);
-            console.log(`[Background] Job ID: ${jobId || 'None'}`);
-
             // Prepare data for backend API submission
-            // Match the backend's expected schema (same as Naukri for now)
             const submissionData = {
                 role_id: roleId,
                 candidate_name: name,
@@ -1488,12 +1482,8 @@ class BackgroundService {
                 }
             };
 
-            console.log('[Background] Submitting LinkedIn profile to backend API...');
-
-            // Submit to backend API using the generic submit method
+            // Submit to backend API
             const response = await apiService.submitLinkedInProfile(submissionData);
-
-            console.log(`[Background] Successfully submitted ${name} to analysis queue. Queue item ID: ${response.queue_item_id}`);
 
             // Broadcast success to dashboard
             await this.broadcastToDashboard({
@@ -1523,24 +1513,63 @@ class BackgroundService {
         }
     }
 
+    /**
+     * Handle bulk LinkedIn profile submissions
+     * Submits multiple profiles to backend API in a single request
+     */
+    async handleLinkedInBulkSubmit(data) {
+        try {
+            const { candidates } = data;
+
+            console.log(`[Background] Submitting bulk LinkedIn profiles: ${candidates.length} candidates`);
+
+            // Submit to bulk API endpoint
+            const response = await apiService.submitBulkAnalysis(candidates);
+
+            console.log(`[Background] Bulk submit response: ${response.submitted} submitted, ${response.failed} failed`);
+
+            // Broadcast success to dashboard for each submitted candidate
+            if (response.results && Array.isArray(response.results)) {
+                for (const result of response.results) {
+                    if (result.status === 'submitted') {
+                        await this.broadcastToDashboard({
+                            type: 'LINKEDIN_PROFILE_SUBMITTED',
+                            data: {
+                                name: result.candidate_name,
+                                profileUrl: result.linkedin_profile_url,
+                                queueItemId: result.queue_item_id
+                            }
+                        });
+                    } else if (result.status === 'failed') {
+                        await this.broadcastToDashboard({
+                            type: 'LINKEDIN_PROFILE_ERROR',
+                            data: {
+                                name: result.candidate_name,
+                                error: result.message || 'Submission failed'
+                            }
+                        });
+                    }
+                }
+            }
+
+            return response;
+
+        } catch (error) {
+            console.error('[Background] Error submitting LinkedIn bulk profiles:', error);
+            throw error;
+        }
+    }
+
     async recoverFromRestart() {
         try {
-            console.log('[Background] Service worker restarted - checking for legacy local data...');
-
+            // Check for and clear any legacy local data (backend handles all processing now)
             const result = await chrome.storage.local.get(['analysisQueue', 'analysisResults', 'failedItems']);
             const queue = result.analysisQueue || [];
             const results = result.analysisResults || [];
             const failed = result.failedItems || [];
 
             if (queue.length > 0 || results.length > 0 || failed.length > 0) {
-                console.log(`[Background] Found legacy local data: ${queue.length} queue items, ${results.length} results, ${failed.length} failed items`);
-                console.log('[Background] Clearing legacy local data - all data now managed by backend');
-
-                // Clear the old data to avoid confusion
                 await chrome.storage.local.remove(['analysisQueue', 'analysisResults', 'failedItems']);
-                console.log('[Background] Legacy local data cleared');
-            } else {
-                console.log('[Background] No legacy data found - backend handles all processing');
             }
         } catch (error) {
             console.error('[Background] Error during restart recovery:', error);

@@ -17,33 +17,22 @@
   let errorCount = 0;
   let availableRoles = [];
 
-  // Configuration for selectors
-  const SELECTORS = {
-    APPLICANT_ITEM: 'div[data-testid="applicantListCollectionRef"] > div[role="button"]',
-    MAIN_PANEL: 'div[role="main"]',
-    RESUME_LINK: 'a[data-view-name="hiring-applicant-view-resume"]',
-    NAME_ELEMENT: 'a[href*="/in/"] > p',
-    DROPDOWN_TRIGGER: 'div[data-view-name="hiring-applicant-filter-rating-dropdown"]',
-    TOP_FIT: 'div[data-view-name="hiring-applicant-filter-rating-good-fit"]',
-    MAYBE: 'div[data-view-name="hiring-applicant-filter-rating-maybe"]',
-    NOT_A_FIT: 'div[data-view-name="hiring-applicant-filter-rating-not-a-fit"]'
-  };
-
-  // Categories to scrape
-  const CATEGORIES = [
-    { name: 'Top fit', selector: SELECTORS.TOP_FIT },
-    { name: 'Maybe', selector: SELECTORS.MAYBE },
-    { name: 'Not a fit', selector: SELECTORS.NOT_A_FIT }
-  ];
 
   /**
    * Initialize the overlay on page load
    */
   async function initializeOverlay() {
     // Only show overlay on LinkedIn applicant pages
-    // URL pattern: https://www.linkedin.com/hiring/applicants/?applicationId=...&jobId=...
-    const isApplicantsPage = window.location.pathname.includes('/hiring/applicants') ||
-      (window.location.search.includes('jobId=') && window.location.search.includes('applicationId='));
+    // Supports multiple URL patterns:
+    // Pattern 1: https://www.linkedin.com/hiring/applicants/?applicationId=...&jobId=...
+    // Pattern 2: https://www.linkedin.com/hiring/jobs/{id}/applicants/...
+    const pathname = window.location.pathname;
+    const search = window.location.search;
+
+    const isApplicantsPage =
+      pathname.includes('/hiring/applicants') ||           // Pattern 1: Direct /hiring/applicants path
+      (pathname.includes('/hiring/jobs/') && pathname.includes('/applicants')) || // Pattern 2: /hiring/jobs/{id}/applicants
+      (search.includes('jobId=') && search.includes('applicationId=')); // Legacy query param check
 
     if (!isApplicantsPage) {
       console.log('[LinkedIn Scraper] Not on applicants page, skipping overlay');
@@ -62,6 +51,13 @@
 
     // Extract job ID from URL
     currentJobId = getJobIdFromUrl();
+
+    // Validate job ID extraction
+    if (!currentJobId) {
+      console.error('[LinkedIn Scraper] ❌ Critical: Job ID extraction failed');
+      alert('⚠️ LinkedIn Scraper Error\n\nCannot extract Job ID from the current URL.\n\nPlease ensure you are on a LinkedIn job applicants page.\n\nCheck the browser console for details.');
+      return;
+    }
   }
 
   /**
@@ -304,26 +300,49 @@
   });
 
   /**
-   * Extract jobId from URL query parameters
+   * Extract jobId from URL - supports both query parameter and path segment patterns
+   * Pattern 1: Query parameter (?jobId=4323560321)
+   * Pattern 2: Path segment (/hiring/jobs/4320470785/applicants)
    */
   function getJobIdFromUrl() {
     try {
+      const currentUrl = window.location.href;
+      let jobId = null;
+
+      // Pattern 1: Query parameter (?jobId=4323560321)
       const urlParams = new URLSearchParams(window.location.search);
-      // LinkedIn uses 'jobId' parameter in the URL
-      let jobId = urlParams.get('jobId');
+      jobId = urlParams.get('jobId');
 
       // Fallback: also check for 'jobPostingId' (older format)
       if (!jobId) {
         jobId = urlParams.get('jobPostingId');
       }
 
-      if (jobId) {
-        console.log(`[LinkedIn Scraper] ✅ Discovered Job ID: ${jobId}`);
-      } else {
-        console.log('[LinkedIn Scraper] ⚠️ No jobId found in URL parameters');
-        console.log('[LinkedIn Scraper] URL search params:', window.location.search);
+      // Pattern 2: Path segment (/hiring/jobs/4320470785/)
+      if (!jobId) {
+        const pathMatch = currentUrl.match(/\/hiring\/jobs\/(\d+)/);
+        if (pathMatch && pathMatch[1]) {
+          jobId = pathMatch[1];
+        }
       }
-      return jobId;
+
+      // Validation: Ensure job ID is a 10-digit number
+      if (jobId) {
+        const is10Digits = /^\d{10}$/.test(jobId);
+
+        if (is10Digits) {
+          console.log(`[LinkedIn Scraper] ✅ Discovered Job ID: ${jobId}`);
+          return jobId;
+        } else {
+          console.error(`[LinkedIn Scraper] ❌ Invalid Job ID format: "${jobId}" (expected 10 digits)`);
+          return null;
+        }
+      }
+
+      // No job ID found
+      console.error('[LinkedIn Scraper] ⚠️ No jobId found in URL');
+      console.error('[LinkedIn Scraper] URL:', currentUrl);
+      return null;
     } catch (error) {
       console.error('[LinkedIn Scraper] Could not extract jobId from URL:', error);
       return null;
@@ -337,34 +356,265 @@
     return new Promise(resolve => setTimeout(resolve, ms));
   }
 
+  // ============================================================================
+  // PHASE 2: API-BASED SCRAPING FUNCTIONS
+  // ============================================================================
+
   /**
-   * Find "Load more" button by text content
+   * Extract CSRF token from JSESSIONID cookie
+   * @returns {string|null} - The CSRF token or null if not found
    */
-  function findLoadMoreButton() {
-    const buttons = document.querySelectorAll('button');
-    for (const button of buttons) {
-      if (button.textContent.trim().includes('Load more')) {
-        return button;
-      }
+  function getCsrfToken() {
+    const match = document.cookie.match(/JSESSIONID="([^"]+)"/);
+    const token = match ? match[1] : null;
+
+    if (!token) {
+      console.error('[LinkedIn Scraper] Failed to extract CSRF token - user may not be logged in');
     }
-    return null;
+
+    return token;
   }
 
   /**
-   * Find "Show results" button inside filter dropdown
+   * Fetch all applicant URNs for a job using LinkedIn's GraphQL API
+   * @param {string} jobId - The LinkedIn job ID
+   * @param {string} csrfToken - The CSRF token for authentication
+   * @returns {Promise<Array<string>>} - Array of applicant URNs
    */
-  function findShowResultsButton() {
-    const popovers = document.querySelectorAll('div[popover="manual"]');
-    for (const popover of popovers) {
-      const buttons = popover.querySelectorAll('button');
-      for (const button of buttons) {
-        if (button.textContent.trim().includes('Show results')) {
-          return button;
+  async function fetchAllApplicantUrns(jobId, csrfToken) {
+    console.log('[LinkedIn Scraper] Fetching all applicant URNs...');
+
+    const QUERY_ID_APPLICANTS = 'voyagerHiringDashJobApplications.5d1b267aefd65d434242bcbd94dcbf7e';
+    const COMMON_HEADERS = {
+      'accept': 'application/vnd.linkedin.normalized+json+2.1',
+      'csrf-token': csrfToken,
+      'x-li-lang': 'en_US',
+      'x-restli-protocol-version': '2.0.0'
+    };
+
+    let allUrns = [];
+    let start = 0;
+    const count = 40;
+    let hasMore = true;
+
+    while (hasMore) {
+      const jobUrn = `urn:li:fsd_jobPosting:${jobId}`;
+      const variables = `(start:${start},count:${count},jobPosting:${encodeURIComponent(jobUrn)},sortType:APPLIED_DATE,sortOrder:DESCENDING,ratings:List(UNRATED,GOOD_FIT,MAYBE,NOT_A_FIT))`;
+      const url = `https://www.linkedin.com/voyager/api/graphql?variables=${variables}&queryId=${QUERY_ID_APPLICANTS}`;
+
+      try {
+        const response = await fetch(url, { headers: COMMON_HEADERS });
+
+        if (!response.ok) {
+          console.error(`[LinkedIn Scraper] HTTP ${response.status} error fetching applicants`);
+          throw new Error(`HTTP ${response.status}`);
         }
+
+        const json = await response.json();
+        const criteriaData = json.data?.data?.hiringDashJobApplicationsByCriteria;
+        const elements = criteriaData?.['*elements'] || [];
+
+        if (elements.length === 0) {
+          hasMore = false;
+        } else {
+          allUrns.push(...elements);
+          start += count;
+          await sleep(1000);
+        }
+      } catch (err) {
+        console.error('[LinkedIn Scraper] Error fetching applicants:', err);
+        hasMore = false;
       }
     }
-    return null;
+
+    console.log(`[LinkedIn Scraper] Found ${allUrns.length} total applicants`);
+    return allUrns;
   }
+
+  /**
+   * Fetch applicant details and resumes in batches with virus scan retry logic
+   * @param {Array<string>} applicantUrns - Array of applicant URNs
+   * @param {string} jobId - The LinkedIn job ID
+   * @param {string} csrfToken - The CSRF token for authentication
+   * @returns {Promise<Array<Object>>} - Array of applicant data objects
+   */
+  async function fetchApplicantDetails(applicantUrns, jobId, csrfToken) {
+    console.log('[LinkedIn Scraper] Fetching applicant details and resumes...');
+
+    const QUERY_ID_RESUME = 'voyagerHiringDashJobApplications.2728b3cc3eafcf1202869d5fb1d488e3';
+    const MAX_SCAN_RETRIES = 10;
+    const BATCH_SIZE = 10;
+    const COMMON_HEADERS = {
+      'accept': 'application/vnd.linkedin.normalized+json+2.1',
+      'csrf-token': csrfToken,
+      'x-li-lang': 'en_US',
+      'x-restli-protocol-version': '2.0.0'
+    };
+
+    let finalResults = [];
+    const totalBatches = Math.ceil(applicantUrns.length / BATCH_SIZE);
+
+    for (let i = 0; i < applicantUrns.length; i += BATCH_SIZE) {
+      const batchNumber = Math.floor(i / BATCH_SIZE) + 1;
+
+      let pendingUrns = applicantUrns.slice(i, i + BATCH_SIZE);
+      let attempt = 0;
+
+      while (pendingUrns.length > 0 && attempt < MAX_SCAN_RETRIES) {
+        const encodedBatch = pendingUrns.map(urn => encodeURIComponent(urn));
+        const listStr = `List(${encodedBatch.join(',')})`;
+        const variables = `(jobApplicationUrns:${listStr})`;
+        const url = `https://www.linkedin.com/voyager/api/graphql?variables=${variables}&queryId=${QUERY_ID_RESUME}`;
+
+        try {
+          const response = await fetch(url, { headers: COMMON_HEADERS });
+
+          if (!response.ok) {
+            console.error(`[LinkedIn Scraper] Batch ${batchNumber} failed: HTTP ${response.status}`);
+            break;
+          }
+
+          const json = await response.json();
+
+          // Create lookup map for quick access
+          const includedMap = new Map();
+          (json.included || []).forEach(item => {
+            if (item.entityUrn) includedMap.set(item.entityUrn, item);
+          });
+
+          let nextRoundUrns = [];
+
+          // Process each URN in the batch
+          for (const appUrn of pendingUrns) {
+            const appObj = includedMap.get(appUrn);
+
+            // Default values
+            let data = {
+              jobId: jobId,
+              applicantUrn: appUrn,
+              name: 'Unknown',
+              headline: '',
+              location: '',
+              profileUrl: '',
+              email: '', // Extracted but not sent to backend yet
+              phone: '', // Extracted but not sent to backend yet
+              resumeStatus: 'NO_RESUME_FOUND',
+              downloadUrl: null
+            };
+
+            let isScanning = false;
+
+            if (appObj) {
+              // Extract contact info (for future use)
+              if (appObj.contactEmail) data.email = appObj.contactEmail;
+              if (appObj.contactPhoneNumber?.number) data.phone = appObj.contactPhoneNumber.number;
+
+              // Extract profile info
+              const profileUrn = appObj['*applicantProfile'];
+              if (profileUrn) {
+                const profileObj = includedMap.get(profileUrn);
+                if (profileObj) {
+                  data.name = `${profileObj.firstName || ''} ${profileObj.lastName || ''}`.trim() || 'Unknown';
+                  data.headline = profileObj.headline || '';
+
+                  if (profileObj.publicIdentifier) {
+                    data.profileUrl = `https://www.linkedin.com/in/${profileObj.publicIdentifier}`;
+                  }
+
+                  // Extract location
+                  const geoUrn = profileObj.geoLocation?.['*geo'];
+                  if (geoUrn) {
+                    const geoObj = includedMap.get(geoUrn);
+                    if (geoObj) data.location = geoObj.defaultLocalizedName || '';
+                  }
+                }
+              }
+
+              // Extract resume info
+              const resumeUrn = appObj.jobApplicationResume?.['*elements']?.[0];
+              if (resumeUrn) {
+                const resumeObj = includedMap.get(resumeUrn);
+                if (resumeObj) {
+                  data.resumeStatus = resumeObj.virusScanStatus || 'UNKNOWN';
+
+                  if (resumeObj.downloadUrl) {
+                    data.downloadUrl = resumeObj.downloadUrl;
+                    data.resumeStatus = 'RESUME_READY';
+                  } else if (data.resumeStatus === 'RESUME_VIRUS_SCAN_IN_PROGRESS' || data.resumeStatus === 'SCANNING') {
+                    isScanning = true;
+                  }
+                }
+              }
+            }
+
+            if (isScanning) {
+              nextRoundUrns.push(appUrn);
+            } else {
+              finalResults.push(data);
+            }
+          }
+
+          pendingUrns = nextRoundUrns;
+
+          if (pendingUrns.length > 0) {
+            attempt++;
+            console.log(`[LinkedIn Scraper] Waiting for virus scan on ${pendingUrns.length} files (attempt ${attempt}/${MAX_SCAN_RETRIES})...`);
+            await sleep(4000);
+          }
+
+        } catch (err) {
+          console.error(`[LinkedIn Scraper] Error in batch ${batchNumber}:`, err);
+          break;
+        }
+      }
+
+      // Handle stuck files
+      if (pendingUrns.length > 0) {
+        console.warn(`[LinkedIn Scraper] ${pendingUrns.length} files stuck in scanning - skipping`);
+        pendingUrns.forEach(u => finalResults.push({
+          jobId: jobId,
+          applicantUrn: u,
+          name: 'Unknown',
+          headline: '',
+          location: '',
+          profileUrl: '',
+          resumeStatus: 'STUCK_IN_SCANNING',
+          downloadUrl: null
+        }));
+      }
+    }
+
+    console.log(`[LinkedIn Scraper] Fetched details for ${finalResults.length} applicants`);
+    return finalResults;
+  }
+
+  /**
+   * Download resume from LinkedIn URL and convert to base64
+   * @param {string} resumeUrl - The LinkedIn resume download URL
+   * @returns {Promise<string|null>} - Base64 encoded PDF or null on failure
+   */
+  async function downloadResumeAsBase64(resumeUrl) {
+    try {
+      const response = await fetch(resumeUrl);
+
+      if (!response.ok) {
+        console.error(`[LinkedIn Scraper] Failed to download resume: HTTP ${response.status}`);
+        return null;
+      }
+
+      const blob = await response.blob();
+      const base64 = await blobToBase64(blob);
+      return base64;
+    } catch (error) {
+      console.error('[LinkedIn Scraper] Error downloading resume:', error);
+      return null;
+    }
+  }
+
+  // ============================================================================
+  // END OF PHASE 2 API FUNCTIONS
+  // ============================================================================
+
 
   /**
    * Convert blob to base64 string
@@ -383,6 +633,7 @@
       reader.readAsDataURL(blob);
     });
   }
+
 
   /**
    * Send message to background script
@@ -422,7 +673,7 @@
   }
 
   /**
-   * Main scraping orchestrator
+   * Main scraping orchestrator - API-based (Phase 2)
    */
   async function startScraping() {
     if (isScrapingActive) {
@@ -435,19 +686,147 @@
       return;
     }
 
+    if (!currentJobId) {
+      console.error('[LinkedIn Scraper] No job ID available for scraping');
+      updateOverlayStatus('❌ Error: No job ID found', true);
+      return;
+    }
+
     isScrapingActive = true;
     scrapedCount = 0;
     errorCount = 0;
 
-    console.log(`[LinkedIn Scraper] Starting analysis for role ID ${currentRoleId}...`);
+    console.log(`[LinkedIn Scraper] Starting API-based analysis for role ${currentRoleId}, job ${currentJobId}...`);
     await sendProgressUpdate('started');
 
     try {
-      await scrapeAllTabs();
+      // Step 1: Extract CSRF token
+      const csrfToken = getCsrfToken();
+      if (!csrfToken) {
+        throw new Error('Failed to extract CSRF token. Please ensure you are logged in to LinkedIn.');
+      }
+
+      // Step 2: Fetch all applicant URNs
+      const applicantUrns = await fetchAllApplicantUrns(currentJobId, csrfToken);
+
+      if (applicantUrns.length === 0) {
+        console.log('[LinkedIn Scraper] No applicants found for this job');
+        await sendProgressUpdate('completed', {
+          message: 'No applicants found'
+        });
+        return;
+      }
+
+      // Step 3: Fetch applicant details and resumes
+      const applicants = await fetchApplicantDetails(applicantUrns, currentJobId, csrfToken);
+
+      // Step 4: Download resumes and submit in bulk chunks
+      console.log(`[LinkedIn Scraper] Processing ${applicants.length} applicants in bulk chunks...`);
+      updateOverlayStatus(`🔄 Processing ${applicants.length} applicants...`);
+
+      const CHUNK_SIZE = 25;
+      let processedCount = 0;
+
+      for (let i = 0; i < applicants.length; i += CHUNK_SIZE) {
+        const chunk = applicants.slice(i, i + CHUNK_SIZE);
+        console.log(`[LinkedIn Scraper] Processing chunk ${Math.floor(i / CHUNK_SIZE) + 1}/${Math.ceil(applicants.length / CHUNK_SIZE)}`);
+
+        // Build bulk payload for this chunk
+        let bulkPayload = [];
+
+        for (let applicant of chunk) {
+          processedCount++;
+
+          // Skip if no resume URL
+          if (!applicant.downloadUrl || applicant.resumeStatus === 'NO_RESUME_FOUND') {
+            console.log(`[LinkedIn Scraper] Skipping ${applicant.name} - No resume available`);
+            errorCount++;
+            continue;
+          }
+
+          // Skip if stuck in scanning
+          if (applicant.resumeStatus === 'STUCK_IN_SCANNING') {
+            console.log(`[LinkedIn Scraper] Skipping ${applicant.name} - Resume stuck in virus scanning`);
+            errorCount++;
+            continue;
+          }
+
+          try {
+            // Download resume
+            const resumeBase64 = await downloadResumeAsBase64(applicant.downloadUrl);
+
+            if (!resumeBase64) {
+              console.error(`[LinkedIn Scraper] Failed to download resume for ${applicant.name}`);
+              errorCount++;
+              continue;
+            }
+
+            // Add to bulk payload
+            bulkPayload.push({
+              candidate_name: applicant.name,
+              pdf_base64: resumeBase64,
+              role_id: currentRoleId,
+              source_type: 'linkedin',
+              linkedin_profile_url: applicant.profileUrl,
+              headline: applicant.headline,
+              location: applicant.location,
+              job_id: currentJobId
+            });
+
+          } catch (error) {
+            console.error(`[LinkedIn Scraper] Error processing ${applicant.name}:`, error);
+            errorCount++;
+          }
+        }
+
+        // Submit this chunk if we have any candidates
+        if (bulkPayload.length > 0) {
+          try {
+            console.log(`[LinkedIn Scraper] Submitting bulk chunk with ${bulkPayload.length} candidates...`);
+
+            const result = await sendToBackground({
+              type: 'LINKEDIN_BULK_SUBMIT',
+              data: {
+                candidates: bulkPayload
+              }
+            });
+
+            if (result && result.success) {
+              const submitted = result.response?.submitted || 0;
+              const failed = result.response?.failed || 0;
+
+              console.log(`[LinkedIn Scraper] Chunk submitted: ${submitted} succeeded, ${failed} failed`);
+              scrapedCount += submitted;
+              errorCount += failed;
+            } else {
+              console.error(`[LinkedIn Scraper] Bulk submit failed:`, result?.error);
+              errorCount += bulkPayload.length;
+            }
+
+          } catch (error) {
+            console.error(`[LinkedIn Scraper] Error submitting bulk chunk:`, error);
+            errorCount += bulkPayload.length;
+          }
+        }
+
+        // Explicit cleanup hint to GC
+        bulkPayload = null;
+
+        // Update progress
+        await sendProgressUpdate('processing', {
+          processed: processedCount,
+          total: applicants.length
+        });
+
+        // Small delay between chunks
+        await sleep(500);
+      }
+
       console.log('[LinkedIn Scraper] Analysis completed successfully');
       await sendProgressUpdate('completed', {
         message: `Successfully scraped ${scrapedCount} profiles with ${errorCount} errors`
       });
+
     } catch (error) {
       console.error('[LinkedIn Scraper] Scraping error:', error);
       await sendProgressUpdate('error', {
@@ -458,228 +837,6 @@
     }
   }
 
-  /**
-   * Process all applicants in the current tab/category
-   */
-  async function processCurrentTab() {
-    console.log('[LinkedIn Scraper] Processing current applicant list...');
-
-    let processedCount = 0;
-
-    while (true) {
-      const allApplicants = document.querySelectorAll(SELECTORS.APPLICANT_ITEM);
-
-      if (allApplicants.length === 0) {
-        console.log('[LinkedIn Scraper] Found 0 applicants in this category');
-        break;
-      }
-
-      if (allApplicants.length <= processedCount) {
-        console.log('[LinkedIn Scraper] No new applicants loaded');
-        break;
-      }
-
-      const newApplicantsCount = allApplicants.length - processedCount;
-      console.log(`[LinkedIn Scraper] Found ${newApplicantsCount} new applicants. Processing...`);
-
-      for (let i = processedCount; i < allApplicants.length; i++) {
-        const applicantItem = allApplicants[i];
-        console.log(`[LinkedIn Scraper] Processing applicant ${i + 1} of ${allApplicants.length}...`);
-
-        // Click to open detail panel
-        applicantItem.click();
-        await sleep(2500); // Wait for panel to load
-
-        try {
-          const mainPanel = document.querySelector(SELECTORS.MAIN_PANEL);
-          if (!mainPanel) {
-            console.error('[LinkedIn Scraper] Could not find applicant detail panel');
-            errorCount++;
-            continue;
-          }
-
-          // Extract applicant data
-          const nameElement = mainPanel.querySelector(SELECTORS.NAME_ELEMENT);
-          const applicantName = nameElement ? nameElement.textContent.trim() : 'Unknown Name';
-
-          const profileLinkElement = nameElement ? nameElement.closest('a') : null;
-          const profileUrl = profileLinkElement ? profileLinkElement.href : '';
-
-          // Extract headline and location
-          let headline = '';
-          let location = '';
-          if (nameElement) {
-            const parentContainer = nameElement.closest('div').parentElement;
-            if (parentContainer) {
-              const allParagraphs = parentContainer.querySelectorAll('p');
-              // Based on LinkedIn structure:
-              // allParagraphs[0] = Name
-              // allParagraphs[1] = Connection Degree (e.g., "· 3rd")
-              // allParagraphs[2] = Headline
-              // allParagraphs[3] = Location
-              if (allParagraphs[2]) {
-                headline = allParagraphs[2].textContent.trim();
-              }
-              if (allParagraphs[3]) {
-                location = allParagraphs[3].textContent.trim();
-              }
-            }
-          }
-
-          console.log(`[LinkedIn Scraper] Extracted data for ${applicantName}:`, {
-            headline: headline || 'No headline found',
-            location: location || 'No location found',
-            profileUrl: profileUrl || 'No profile link found'
-          });
-
-          // Find resume link
-          const resumeLinkElement = mainPanel.querySelector(SELECTORS.RESUME_LINK);
-
-          if (resumeLinkElement) {
-            const resumeUrl = resumeLinkElement.href;
-            console.log(`[LinkedIn Scraper] Fetching resume data for: ${applicantName}`);
-
-            try {
-              // Fetch resume PDF
-              const response = await fetch(resumeUrl);
-              const resumeBlob = await response.blob();
-              const resumeBase64 = await blobToBase64(resumeBlob);
-
-              const profileData = {
-                roleId: currentRoleId,
-                jobId: currentJobId,
-                name: applicantName,
-                headline: headline || '',
-                location: location || '',
-                profileUrl: profileUrl,
-                resumeBase64: resumeBase64
-              };
-
-              console.log(`[LinkedIn Scraper] Submitting profile data for ${applicantName}:`, {
-                roleId: profileData.roleId,
-                jobId: profileData.jobId,
-                name: profileData.name,
-                headline: profileData.headline,
-                location: profileData.location,
-                profileUrl: profileData.profileUrl,
-                hasResume: !!profileData.resumeBase64,
-                resumeSize: profileData.resumeBase64 ? profileData.resumeBase64.length : 0
-              });
-
-              // Submit to background script for API submission
-              const result = await sendToBackground({
-                type: 'LINKEDIN_PROFILE_SCRAPED',
-                data: profileData
-              });
-
-              if (result && result.success) {
-                console.log(`[LinkedIn Scraper] Successfully submitted ${applicantName} to analysis queue`);
-                scrapedCount++;
-                await sendProgressUpdate('processing');
-              } else {
-                console.error(`[LinkedIn Scraper] Failed to submit ${applicantName}:`, result?.error);
-                errorCount++;
-              }
-            } catch (resumeError) {
-              console.error(`[LinkedIn Scraper] Error fetching resume for ${applicantName}:`, resumeError);
-              errorCount++;
-            }
-          } else {
-            console.log(`[LinkedIn Scraper] No resume link found for ${applicantName} - skipping`);
-            errorCount++;
-          }
-        } catch (error) {
-          console.error(`[LinkedIn Scraper] Error processing applicant ${i + 1}:`, error);
-          errorCount++;
-        }
-
-        await sleep(1500); // Pause between each applicant
-      }
-
-      processedCount = allApplicants.length;
-
-      // Check for "Load more" button
-      const loadMoreButton = findLoadMoreButton();
-      if (loadMoreButton) {
-        console.log('[LinkedIn Scraper] Clicking "Load more" button...');
-        loadMoreButton.click();
-        await sleep(3000); // Wait for new applicants to load
-      } else {
-        console.log('[LinkedIn Scraper] No "Load more" button found. Finished with this category.');
-        break;
-      }
-    }
-  }
-
-  /**
-   * Main controlling function - processes all applicant categories
-   */
-  async function scrapeAllTabs() {
-    console.log('[LinkedIn Scraper] Processing applicant categories...');
-
-    const dropdownTrigger = document.querySelector(SELECTORS.DROPDOWN_TRIGGER);
-    if (!dropdownTrigger) {
-      throw new Error('Could not find the applicant filter dropdown trigger');
-    }
-
-    // Get the currently selected category
-    const defaultCategoryLabel = dropdownTrigger.querySelector('label');
-    const defaultCategoryName = defaultCategoryLabel ? defaultCategoryLabel.textContent.trim() : 'Unknown';
-
-    console.log(`[LinkedIn Scraper] Processing default loaded category: "${defaultCategoryName}"`);
-    await processCurrentTab();
-
-    // Process remaining categories
-    for (const category of CATEGORIES) {
-      // Skip if this is the category we just processed
-      if (defaultCategoryName.startsWith(category.name)) {
-        console.log(`[LinkedIn Scraper] Skipping ${category.name}, it was the default`);
-        continue;
-      }
-
-      // Re-find the trigger each time (DOM may have changed)
-      const dropdownTriggerButton = document.querySelector(SELECTORS.DROPDOWN_TRIGGER);
-      if (!dropdownTriggerButton) {
-        console.error('[LinkedIn Scraper] Could not find applicant filter dropdown. Stopping.');
-        return;
-      }
-
-      console.log(`[LinkedIn Scraper] Clicking dropdown trigger to find "${category.name}"...`);
-      dropdownTriggerButton.click();
-      await sleep(2000); // Wait for dropdown to open
-
-      const optionButton = document.querySelector(category.selector);
-
-      if (optionButton) {
-        console.log(`[LinkedIn Scraper] Selecting category: ${category.name}`);
-        optionButton.click();
-        await sleep(1000); // Wait for selection to register
-
-        // Click "Show results" button
-        const showResultsButton = findShowResultsButton();
-        if (showResultsButton) {
-          console.log('[LinkedIn Scraper] Clicking "Show results"...');
-          showResultsButton.click();
-          await sleep(4000); // Wait for list to reload
-
-          console.log(`[LinkedIn Scraper] Processing new category: ${category.name}`);
-          await processCurrentTab();
-        } else {
-          console.error(`[LinkedIn Scraper] Could not find "Show results" button after selecting ${category.name}`);
-          // Close the dropdown to be safe
-          dropdownTriggerButton.click();
-          await sleep(500);
-        }
-      } else {
-        console.log(`[LinkedIn Scraper] Could not find category option selector: ${category.selector}`);
-        // Close the dropdown
-        dropdownTriggerButton.click();
-        await sleep(500);
-      }
-    }
-
-    console.log('[LinkedIn Scraper] All categories processed! Check the dashboard for analysis progress.');
-  }
 
   // Initialize overlay when DOM is ready
   console.log('[LinkedIn Scraper] Script initialization - DOM state:', document.readyState);

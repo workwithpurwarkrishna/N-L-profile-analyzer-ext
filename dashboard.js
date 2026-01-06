@@ -195,15 +195,6 @@ class Dashboard {
             this.exportCandidatesCSV();
         });
 
-        // Pagination event listeners
-        document.getElementById('prev-page')?.addEventListener('click', () => {
-            this.goToPreviousPage();
-        });
-
-        document.getElementById('next-page')?.addEventListener('click', () => {
-            this.goToNextPage();
-        });
-
         document.getElementById('sort-field')?.addEventListener('change', () => {
             this.applyFilters();
         });
@@ -212,22 +203,13 @@ class Dashboard {
             this.applyFilters();
         });
 
-        // Pagination event listeners
+        // Pagination event listeners - use server-side pagination
         document.getElementById('prev-page')?.addEventListener('click', () => {
-            if (this.currentPage > 1) {
-                this.currentPage--;
-                this.updateURLWithPage(this.currentPage);
-                this.renderActiveCandidates();
-            }
+            this.goToPreviousPage();
         });
 
         document.getElementById('next-page')?.addEventListener('click', () => {
-            const totalPages = Math.ceil(this.filteredAnalyses.length / this.pageSize);
-            if (this.currentPage < totalPages) {
-                this.currentPage++;
-                this.updateURLWithPage(this.currentPage);
-                this.renderActiveCandidates();
-            }
+            this.goToNextPage();
         });
 
         // Event delegation for dynamically created buttons
@@ -268,6 +250,16 @@ class Dashboard {
                 const cardElement = e.target.closest('[data-action="toggle-candidate-card"]');
                 if (cardElement) {
                     this.toggleCandidateCard(cardElement.dataset.cardId, cardElement);
+                }
+            } else if (e.target.dataset.action === 'toggle-analysis-card' || e.target.closest('[data-action="toggle-analysis-card"]')) {
+                const cardElement = e.target.closest('[data-action="toggle-analysis-card"]');
+                if (cardElement) {
+                    this.toggleAnalysisCard(cardElement.dataset.cardId, cardElement.dataset.analysisId, cardElement);
+                }
+            } else if (e.target.dataset.action === 'goto-page') {
+                const page = parseInt(e.target.dataset.page);
+                if (page && page !== this.currentPage) {
+                    this.loadPage(page);
                 }
             } else if (e.target.dataset.action === 'restore-candidate') {
                 const userId = e.target.dataset.userId;
@@ -2149,7 +2141,167 @@ class Dashboard {
     }
 
     /**
+     * Toggle analysis card in Candidate DB tab (for individual analyses, not grouped)
+     */
+    async toggleAnalysisCard(cardId, analysisId, headerElement) {
+        const cardBody = document.getElementById(cardId);
+        const toggleIcon = headerElement.querySelector('.toggle-icon');
+
+        if (cardBody && toggleIcon) {
+            const isExpanding = cardBody.style.display === 'none' || cardBody.style.display === '';
+
+            if (isExpanding) {
+                // Find the analysis in filteredAnalyses
+                const analysis = this.filteredAnalyses.find(a => a.id == analysisId);
+
+                if (!analysis) {
+                    console.error('[Dashboard] Analysis not found for card:', cardId, analysisId);
+                    return;
+                }
+
+                // Fetch full analysis details if not already loaded
+                if (!analysis._fullDetailsLoaded) {
+                    try {
+                        console.log(`[Dashboard] Fetching full analysis details for: ${analysis.userName}, analysis ID: ${analysis.id}`);
+
+                        // Show loading indicator
+                        cardBody.innerHTML = `
+                            <div style="padding: 24px; text-align: center; color: #6c757d;">
+                                <div style="display: inline-block; width: 20px; height: 20px; border: 3px solid #e9ecef; border-top-color: #6366f1; border-radius: 50%; animation: spin 1s linear infinite;"></div>
+                                <p style="margin-top: 12px;">Loading full analysis details...</p>
+                            </div>
+                        `;
+                        cardBody.style.display = 'block';
+                        toggleIcon.textContent = '▼';
+
+                        // Fetch full analysis from backend
+                        const fullAnalysis = await apiService.getAnalysisDetails(analysis.id);
+
+                        // Store full details in the analysis object
+                        analysis.fullAnalysis = {
+                            evaluationSummary: fullAnalysis.evaluation_summary || '',
+                            mustHaves: fullAnalysis.must_haves || [],
+                            goodToHaves: fullAnalysis.good_to_haves || [],
+                            disqualifiers: fullAnalysis.disqualifiers || [],
+                            keyFindings: fullAnalysis.key_findings || [],
+                            missingKeywords: fullAnalysis.missing_keywords || []
+                        };
+
+                        // Update analysis info if available from full analysis
+                        if (fullAnalysis.email && !analysis.email) analysis.email = fullAnalysis.email;
+                        if (fullAnalysis.phone && !analysis.phone) analysis.phone = fullAnalysis.phone;
+                        if (fullAnalysis.resume_pdf_url && !analysis.resumePdfUrl) analysis.resumePdfUrl = fullAnalysis.resume_pdf_url;
+                        if (fullAnalysis.profile_url && !analysis.profileUrl) analysis.profileUrl = fullAnalysis.profile_url;
+
+                        analysis._fullDetailsLoaded = true;
+
+                        console.log(`[Dashboard] Full analysis details loaded for ${analysis.userName}`);
+
+                        // Render the detailed analysis content
+                        cardBody.innerHTML = this.renderAnalysisDetailedContent(analysis);
+
+                    } catch (error) {
+                        console.error('[Dashboard] Error fetching full analysis details:', error);
+                        cardBody.innerHTML = `
+                            <div style="padding: 24px; text-align: center; color: #dc2626;">
+                                <p><strong>Error Loading Details</strong></p>
+                                <p style="font-size: 14px; color: #6c757d;">${error.message || 'Failed to fetch analysis details'}</p>
+                            </div>
+                        `;
+                        cardBody.style.display = 'block';
+                        toggleIcon.textContent = '▼';
+                    }
+                } else {
+                    // Already loaded, just render and expand
+                    cardBody.innerHTML = this.renderAnalysisDetailedContent(analysis);
+                    cardBody.style.display = 'block';
+                    toggleIcon.textContent = '▼';
+                }
+            } else {
+                // Collapse
+                cardBody.style.display = 'none';
+                toggleIcon.textContent = '▶';
+            }
+        }
+    }
+
+    /**
+     * Render detailed content for individual analysis card
+     */
+    renderAnalysisDetailedContent(analysis) {
+        const analysisData = analysis.fullAnalysis;
+
+        if (!analysisData) {
+            return '<div class="empty-state">Analysis details not available.</div>';
+        }
+
+        return `
+            <!-- Analysis Info Section -->
+            <div style="
+                padding: 24px;
+                background: linear-gradient(135deg, #f8fafc 0%, #ffffff 100%);
+                border-bottom: 2px solid #e2e8f0;
+            ">
+                <!-- Stats Bar -->
+                <div style="
+                    display: flex;
+                    gap: 24px;
+                    margin-bottom: 20px;
+                    padding: 16px;
+                    background: white;
+                    border-radius: 10px;
+                    box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+                    flex-wrap: wrap;
+                    align-items: center;
+                ">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span style="font-size: 20px;">🎯</span>
+                        <div>
+                            <div style="font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em;">Role</div>
+                            <div style="font-size: 14px; font-weight: 700; color: #1e293b;">${this.escapeHtml(analysis.roleName || 'Unknown')}</div>
+                        </div>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span style="font-size: 20px;">👤</span>
+                        <div>
+                            <div style="font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em;">Analyzed By</div>
+                            <div style="font-size: 14px; font-weight: 600; color: #1e293b;">${this.escapeHtml(analysis.performedBy || 'Unknown')}</div>
+                        </div>
+                    </div>
+                    <div style="margin-left: auto; text-align: right;">
+                        <div style="font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em;">Analysis Date</div>
+                        <div style="font-size: 13px; font-weight: 600; color: #1e293b;">
+                            ${new Date(analysis.analysisDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                            <span style="color: #64748b; font-weight: 400;">${new Date(analysis.analysisDate).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Actions -->
+                <div style="display: flex; gap: 12px; flex-wrap: wrap;">
+                    ${analysis.profileUrl ? `
+                        <a href="${this.escapeHtml(analysis.profileUrl)}" target="_blank" class="analysis-action-btn">
+                            🔗 View Profile
+                        </a>
+                    ` : ''}
+                    ${analysis.resumePdfUrl ? `
+                        <a href="${this.escapeHtml(analysis.resumePdfUrl)}" target="_blank" class="analysis-action-btn">
+                            📄 View Resume
+                        </a>
+                    ` : ''}
+                </div>
+            </div>
+
+            <!-- Analysis Content -->
+            <div style="padding: 24px;">
+                ${this.renderAnalysisContent(analysisData)}
+            </div>
+        `;
+    }
+
+    /**
      * Render detailed analysis content for Candidate DB card
+     * @deprecated Use renderAnalysisDetailedContent for individual analyses
      */
     renderCandidateDetailedAnalysis(candidate, latest) {
         const rolesArray = Array.from(candidate.roles);
@@ -3978,7 +4130,6 @@ class Dashboard {
         this.filteredAnalyses = [];
         this.rejectedCandidates = [];
         this.currentPage = this.getPageFromURL() || 1;
-        this.pageSize = 20;
 
         // Load data
         await this.loadCandidateDatabase();
@@ -4137,9 +4288,14 @@ class Dashboard {
             const disqualifiersFilter = document.getElementById('disqualifiers-filter')?.value || 'all';
 
             // Build filters object for API call - all filters now go to backend
+            // On initial load, use offset from URL page; otherwise start at page 1
+            const initialOffset = this.isInitialLoad && this.currentPage > 1
+                ? (this.currentPage - 1) * 50
+                : 0;
+
             const filters = {
                 limit: 50, // Default page size
-                offset: 0, // Will be updated with pagination
+                offset: initialOffset,
                 sort_by: 'completed_at',
                 order: 'desc'
             };
@@ -4286,29 +4442,39 @@ class Dashboard {
     }
 
     goToPreviousPage() {
+        if (this.isLoadingPage) return; // Prevent double-click
         if (this.currentPage > 1) {
-            this.currentPage--;
-            this.loadPage(this.currentPage);
+            this.loadPage(this.currentPage - 1);
         }
     }
 
     goToNextPage() {
+        if (this.isLoadingPage) return; // Prevent double-click
         const totalPages = Math.ceil(this.totalResults / 50);
         if (this.currentPage < totalPages) {
-            this.currentPage++;
-            this.loadPage(this.currentPage);
+            this.loadPage(this.currentPage + 1);
         }
     }
 
     async loadPage(page) {
+        if (this.isLoadingPage) return; // Prevent concurrent loads
+
         try {
+            this.isLoadingPage = true;
             this.currentPage = page;
+
+            // Disable pagination buttons during load
+            const prevBtn = document.getElementById('prev-page');
+            const nextBtn = document.getElementById('next-page');
+            if (prevBtn) prevBtn.disabled = true;
+            if (nextBtn) nextBtn.disabled = true;
 
             // Calculate offset
             const offset = (page - 1) * 50;
 
-            // Use stored filters and update offset
-            const filters = { ...this.currentFilters, offset };
+            // Use stored filters and update offset (ensure currentFilters exists with defaults)
+            const baseFilters = this.currentFilters || { limit: 50, sort_by: 'completed_at', order: 'desc' };
+            const filters = { ...baseFilters, offset };
 
             // Fetch data for this page
             const response = await apiService.getAnalysisResults(filters);
@@ -4347,7 +4513,8 @@ class Dashboard {
             this.groupedCandidates = this.groupAnalysesByCandidate(this.filteredAnalyses);
 
             // Client-side name sorting if needed
-            const [field, direction] = this.currentSortField.split('-');
+            const sortField = this.currentSortField || 'score-desc';
+            const [field, direction] = sortField.split('-');
             if (field === 'name') {
                 this.groupedCandidates.sort((a, b) => {
                     const nameA = (a.userName || '').toLowerCase();
@@ -4370,6 +4537,8 @@ class Dashboard {
         } catch (error) {
             console.error('[Dashboard] Error loading page:', error);
             this.showCandidateDBError('Failed to load page: ' + error.message);
+        } finally {
+            this.isLoadingPage = false;
         }
     }
 
@@ -4378,6 +4547,7 @@ class Dashboard {
         const prevBtn = document.getElementById('prev-page');
         const nextBtn = document.getElementById('next-page');
         const pageInfo = document.getElementById('page-info');
+        const pageNumbers = document.getElementById('page-numbers');
 
         if (!paginationControls || !prevBtn || !nextBtn || !pageInfo) return;
 
@@ -4397,6 +4567,65 @@ class Dashboard {
         // Enable/disable buttons
         prevBtn.disabled = this.currentPage === 1;
         nextBtn.disabled = this.currentPage >= totalPages;
+
+        // Generate page number buttons
+        if (pageNumbers) {
+            pageNumbers.innerHTML = this.generatePageNumbers(this.currentPage, totalPages);
+        }
+    }
+
+    /**
+     * Generate page number buttons with ellipsis for large page counts
+     */
+    generatePageNumbers(currentPage, totalPages) {
+        if (totalPages <= 1) return '';
+
+        const pages = [];
+        const maxVisiblePages = 7; // Maximum number of page buttons to show
+
+        if (totalPages <= maxVisiblePages) {
+            // Show all pages if total is small
+            for (let i = 1; i <= totalPages; i++) {
+                pages.push(i);
+            }
+        } else {
+            // Always show first page
+            pages.push(1);
+
+            if (currentPage > 3) {
+                pages.push('...');
+            }
+
+            // Show pages around current page
+            const start = Math.max(2, currentPage - 1);
+            const end = Math.min(totalPages - 1, currentPage + 1);
+
+            for (let i = start; i <= end; i++) {
+                if (!pages.includes(i)) {
+                    pages.push(i);
+                }
+            }
+
+            if (currentPage < totalPages - 2) {
+                pages.push('...');
+            }
+
+            // Always show last page
+            if (!pages.includes(totalPages)) {
+                pages.push(totalPages);
+            }
+        }
+
+        return pages.map(page => {
+            if (page === '...') {
+                return `<span class="page-ellipsis">...</span>`;
+            }
+            const isActive = page === currentPage;
+            return `<button class="page-number${isActive ? ' active' : ''}"
+                            data-action="goto-page"
+                            data-page="${page}"
+                            ${isActive ? 'disabled' : ''}>${page}</button>`;
+        }).join('');
     }
 
     /**
@@ -4500,25 +4729,113 @@ class Dashboard {
         }
     }
 
-    async exportCandidatesCSV() {
-        if (this.filteredAnalyses.length === 0) {
-            alert('No candidates to export. Apply filters to see results.');
-            return;
+    /**
+     * Collect current filter values for API calls
+     * Centralized filter collection used by both display and export
+     */
+    collectCurrentFilters() {
+        const filters = {};
+
+        // Source filter (LinkedIn/Naukri)
+        const sourceSelect = document.getElementById('source-filter');
+        if (sourceSelect && sourceSelect.value) {
+            filters.source_type = sourceSelect.value;
         }
 
+        // Role filter
+        const roleSelect = document.getElementById('candidate-role-filter');
+        if (roleSelect && roleSelect.value) {
+            const roleId = this.findRoleIdByName(roleSelect.value);
+            if (roleId) {
+                filters.role_id = roleId;
+            }
+        }
+
+        // User filter (performed by)
+        const userSelect = document.getElementById('performed-by-filter');
+        if (userSelect && userSelect.value) {
+            filters.performed_by_user_id = parseInt(userSelect.value);
+        }
+
+        // Score filters
+        const scoreMin = document.getElementById('score-min');
+        const scoreMax = document.getElementById('score-max');
+        if (scoreMin && scoreMin.value) {
+            const min = parseFloat(scoreMin.value);
+            if (min > 0) {
+                filters.overall_score_min = min;
+            }
+        }
+        if (scoreMax && scoreMax.value) {
+            const max = parseFloat(scoreMax.value);
+            if (max < 5) {
+                filters.overall_score_max = max;
+            }
+        }
+
+        // Date filters
+        const dateFrom = document.getElementById('date-from');
+        const dateTo = document.getElementById('date-to');
+        if (dateFrom && dateFrom.value) {
+            filters.created_at_from = `${dateFrom.value}T00:00:00`;
+        }
+        if (dateTo && dateTo.value) {
+            filters.created_at_to = `${dateTo.value}T23:59:59`;
+        }
+
+        // Search filter
+        const searchInput = document.getElementById('candidate-search');
+        if (searchInput && searchInput.value.trim()) {
+            filters.search = searchInput.value.trim();
+        }
+
+        // Advanced criteria filters
+        const greenMin = document.getElementById('green-min');
+        const yellowMin = document.getElementById('yellow-min');
+        const redMax = document.getElementById('red-max');
+        if (greenMin && greenMin.value) {
+            const green = parseInt(greenMin.value);
+            if (green > 0) {
+                filters.green_count_min = green;
+            }
+        }
+        if (yellowMin && yellowMin.value) {
+            const yellow = parseInt(yellowMin.value);
+            if (yellow > 0) {
+                filters.yellow_count_min = yellow;
+            }
+        }
+        if (redMax && redMax.value !== '') {
+            filters.red_count_max = parseInt(redMax.value);
+        }
+
+        // Disqualifiers filter
+        const disqualifiersSelect = document.getElementById('disqualifiers-filter');
+        if (disqualifiersSelect && disqualifiersSelect.value !== 'all') {
+            filters.has_disqualifiers = disqualifiersSelect.value === 'has';
+        }
+
+        return filters;
+    }
+
+    async exportCandidatesCSV() {
         try {
-            console.log(`[Dashboard] Exporting ${this.filteredAnalyses.length} filtered candidates to CSV`);
+            // Collect ALL currently active filters (same as used for display)
+            const filters = this.collectCurrentFilters();
 
-            const csvContent = this.generateCandidateCSV();
-            const blob = new Blob([csvContent], { type: 'text/csv' });
-            const url = window.URL.createObjectURL(blob);
+            console.log('[Dashboard] Exporting candidates to CSV with filters:', filters);
 
+            // Call backend export endpoint with all filters
+            const csvBlob = await apiService.exportCSV(filters);
+
+            // Create download link
+            const url = window.URL.createObjectURL(csvBlob);
             const a = document.createElement('a');
             a.href = url;
 
             // Generate filename with current filters
-            const selectedRole = document.getElementById('candidate-role-filter')?.value;
-            const rolePrefix = selectedRole ? `${selectedRole.replace(/[^a-zA-Z0-9]/g, '_')}_` : '';
+            const selectedRoleName = document.getElementById('candidate-role-filter')?.value;
+            const rolePrefix = selectedRoleName ? `${selectedRoleName.replace(/[^a-zA-Z0-9]/g, '_')}_` : '';
             const timestamp = new Date().toISOString().split('T')[0];
 
             a.download = `${rolePrefix}candidates_${timestamp}.csv`;
@@ -4532,77 +4849,6 @@ class Dashboard {
             console.error('[Dashboard] Error exporting CSV:', error);
             alert('Error exporting CSV: ' + error.message);
         }
-    }
-
-    generateCandidateCSV() {
-        // Define CSV headers
-        const headers = [
-            'Candidate Name',
-            'Role',
-            'Analysis Date',
-            'Overall Score',
-            'Must-Haves Excellent (≥4.8)',
-            'Must-Haves Good (3.0-4.7)',
-            'Must-Haves Low (<3.0)',
-            'Disqualifiers Count',
-            'Profile URL',
-            'Evaluation Summary',
-            'Must-Haves Details',
-            'Good-to-Haves Details',
-            'Disqualifiers',
-            'Key Findings',
-            'Missing Keywords'
-        ];
-
-        // Generate CSV rows
-        const rows = this.filteredAnalyses.map(analysis => {
-            const counts = this.calculateScoreCounts(analysis);
-            const analysisDate = new Date(analysis.analysisDate).toLocaleDateString();
-            const fullAnalysis = analysis.fullAnalysis || {};
-
-            // Format must-haves details
-            const mustHavesDetails = (fullAnalysis.mustHaves || [])
-                .map(item => `${item.criterion}: ${item.score}/5 - ${item.reasoning}`)
-                .join(' | ');
-
-            // Format good-to-haves details
-            const goodToHavesDetails = (fullAnalysis.goodToHaves || [])
-                .map(item => `${item.criterion}: ${item.score}/5 - ${item.reasoning}`)
-                .join(' | ');
-
-            // Format disqualifiers
-            const disqualifiers = (fullAnalysis.disqualifiers || [])
-                .map(item => `${item.criterion}: ${item.isPresent ? 'PRESENT' : 'NOT PRESENT'} - ${item.reasoning}`)
-                .join(' | ');
-
-            // Format key findings and missing keywords
-            const keyFindings = (fullAnalysis.keyFindings || []).join(' | ');
-            const missingKeywords = (fullAnalysis.missingKeywords || []).join(', ');
-
-            return [
-                analysis.userName || 'Unknown',
-                analysis.roleName || 'Unknown',
-                analysisDate,
-                analysis.score || 'N/A',
-                counts.green,
-                counts.yellow,
-                counts.red,
-                counts.disqualifiers,
-                analysis.profileUrl || 'N/A',
-                (fullAnalysis.evaluationSummary || 'No summary available').replace(/"/g, '""'),
-                mustHavesDetails.replace(/"/g, '""'),
-                goodToHavesDetails.replace(/"/g, '""'),
-                disqualifiers.replace(/"/g, '""'),
-                keyFindings.replace(/"/g, '""'),
-                missingKeywords.replace(/"/g, '""')
-            ];
-        });
-
-        // Convert to CSV format
-        const csvRows = [headers, ...rows];
-        return csvRows.map(row =>
-            row.map(field => `"${String(field).replace(/"/g, '""')}"`).join(',')
-        ).join('\n');
     }
 
     renderCandidateDatabase() {
@@ -4620,19 +4866,19 @@ class Dashboard {
     }
 
     updateCandidateStatistics() {
-        // Use grouped candidates for accurate count
-        const candidateCount = this.groupedCandidates ? this.groupedCandidates.length : 0;
+        // Use total results from backend for accurate count
+        const analysisCount = this.totalResults || (this.filteredAnalyses ? this.filteredAnalyses.length : 0);
 
-        // Count unique roles across all grouped candidates
+        // Count unique roles from current page's analyses
         const allRoles = new Set();
-        if (this.groupedCandidates) {
-            this.groupedCandidates.forEach(candidate => {
-                candidate.roles.forEach(role => allRoles.add(role));
+        if (this.filteredAnalyses) {
+            this.filteredAnalyses.forEach(analysis => {
+                if (analysis.roleName) allRoles.add(analysis.roleName);
             });
         }
 
-        // Display counts
-        document.getElementById('total-candidates').textContent = candidateCount;
+        // Display counts (note: total-candidates now shows analyses count)
+        document.getElementById('total-candidates').textContent = analysisCount;
         document.getElementById('total-roles').textContent = allRoles.size;
         document.getElementById('rejected-count').textContent = '0'; // Will be updated when rejection features are implemented
     }
@@ -4658,38 +4904,174 @@ class Dashboard {
         const content = document.getElementById('active-candidates-content');
         const header = document.getElementById('active-candidates-header');
 
-        if (!this.groupedCandidates || this.groupedCandidates.length === 0) {
+        if (!this.filteredAnalyses || this.filteredAnalyses.length === 0) {
             content.innerHTML = `
                 <div class="empty-state" style="text-align: center; padding: 40px; color: #6c757d;">
                     <div style="font-size: 48px; margin-bottom: 15px;">📊</div>
-                    <h3 style="color: #374151; margin-bottom: 10px;">No Candidates Found</h3>
-                    <p>No candidates match your current filters.</p>
+                    <h3 style="color: #374151; margin-bottom: 10px;">No Analyses Found</h3>
+                    <p>No analyses match your current filters.</p>
                     <p style="font-size: 14px; margin-top: 15px;">
                         Try adjusting your filters or analyze some candidates from the <strong>Analyzer</strong> tab.
                     </p>
                 </div>
             `;
-            header.textContent = '👥 Candidates (0)';
+            header.textContent = '📊 Analyses (0)';
             return;
         }
 
-        // No client-side pagination slice - we're doing server-side pagination now
-        // Backend returns 50 analyses per page, we group them and display all grouped candidates
-        const pageCandidates = this.groupedCandidates;
+        // Display individual analyses (not grouped by candidate)
+        // Backend returns 50 analyses per page
+        const pageAnalyses = this.filteredAnalyses;
 
         // Update header with total count from backend
-        header.textContent = `👥 Candidates (${this.totalResults || this.groupedCandidates.length})`;
+        header.textContent = `📊 Analyses (${this.totalResults || this.filteredAnalyses.length})`;
 
-        // Render candidate cards
-        const cardsHTML = pageCandidates.map((candidate, index) => {
-            return this.renderGroupedCandidateCard(candidate, index);
+        // Render individual analysis cards
+        const cardsHTML = pageAnalyses.map((analysis, index) => {
+            return this.renderAnalysisCard(analysis, index);
         }).join('');
 
-        content.innerHTML = cardsHTML || '<div class="empty-state">No candidates to display</div>';
+        content.innerHTML = cardsHTML || '<div class="empty-state">No analyses to display</div>';
+    }
+
+    /**
+     * Render a single analysis card (not grouped)
+     */
+    renderAnalysisCard(analysis, index) {
+        const score = analysis.score || 0;
+        const scoreColor = this.getScoreColor(score);
+        const analysisDate = new Date(analysis.analysisDate).toLocaleDateString();
+
+        // Generate unique card ID
+        const cardId = `analysis-card-${analysis.id}-${index}`;
+
+        return `
+            <div class="candidate-card" style="
+                margin-bottom: 24px;
+                border-radius: 12px;
+                overflow: hidden;
+                box-shadow: 0 4px 6px rgba(0,0,0,0.07), 0 1px 3px rgba(0,0,0,0.06);
+                border: 1px solid #e2e8f0;
+                transition: all 0.3s ease;
+                background: white;
+            ">
+                <!-- Clickable Header -->
+                <div class="candidate-card-header analysis-card-header" style="
+                    background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%);
+                    padding: 20px 24px;
+                    cursor: pointer;
+                    display: flex;
+                    justify-content: space-between;
+                    align-items: center;
+                    border-bottom: 2px solid #e2e8f0;
+                    transition: background 0.2s ease;
+                " data-action="toggle-analysis-card" data-card-id="${cardId}" data-analysis-id="${analysis.id}">
+
+                    <div style="display: flex; align-items: center; gap: 16px; flex: 1;">
+                        <span class="toggle-icon" style="
+                            font-family: monospace;
+                            font-size: 18px;
+                            font-weight: bold;
+                            color: #6366f1;
+                            width: 24px;
+                            transition: transform 0.3s ease;
+                        ">▶</span>
+                        <div style="flex: 1;">
+                            <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 6px;">
+                                <h3 style="
+                                    margin: 0;
+                                    color: #1e293b;
+                                    font-size: 20px;
+                                    font-weight: 700;
+                                    letter-spacing: -0.01em;
+                                ">${this.escapeHtml(analysis.userName)}</h3>
+                                ${this.renderSourceBadge(analysis)}
+                            </div>
+                            <div style="
+                                font-size: 13px;
+                                color: #64748b;
+                                line-height: 1.5;
+                                display: flex;
+                                gap: 16px;
+                                flex-wrap: wrap;
+                                align-items: center;
+                            ">
+                                <span style="display: flex; align-items: center; gap: 4px; background: #e0e7ff; color: #4338ca; padding: 2px 8px; border-radius: 4px; font-weight: 500;">
+                                    🎯 ${this.escapeHtml(analysis.roleName || 'Unknown Role')}
+                                </span>
+                                <span style="display: flex; align-items: center; gap: 4px;">
+                                    📅 ${analysisDate}
+                                </span>
+                                ${analysis.email ? `
+                                    <span style="display: flex; align-items: center; gap: 4px;">
+                                        📧 ${this.escapeHtml(analysis.email)}
+                                    </span>
+                                ` : ''}
+                                ${analysis.phone ? `
+                                    <span style="display: flex; align-items: center; gap: 4px;">
+                                        📱 ${this.escapeHtml(analysis.phone)}
+                                    </span>
+                                ` : ''}
+                            </div>
+                        </div>
+                    </div>
+
+                    <div style="display: flex; align-items: center; gap: 20px;">
+                        <!-- Score Counts -->
+                        <div style="
+                            display: flex;
+                            gap: 12px;
+                            padding: 10px 16px;
+                            background: white;
+                            border-radius: 8px;
+                            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+                        ">
+                            <div style="display: flex; align-items: center; gap: 6px;">
+                                <span style="font-size: 16px;">🟩</span>
+                                <span style="font-weight: 700; color: #22c55e; font-size: 15px;">${analysis.greenCount}</span>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 6px;">
+                                <span style="font-size: 16px;">🟨</span>
+                                <span style="font-weight: 700; color: #eab308; font-size: 15px;">${analysis.yellowCount}</span>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 6px;">
+                                <span style="font-size: 16px;">🟥</span>
+                                <span style="font-weight: 700; color: #ef4444; font-size: 15px;">${analysis.redCount}</span>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 6px; padding-left: 8px; border-left: 2px solid #e2e8f0;">
+                                <span style="font-size: 16px;">🚫</span>
+                                <span style="font-weight: 700; color: ${analysis.disqualifiersCount > 0 ? '#ef4444' : '#94a3b8'}; font-size: 15px;">${analysis.disqualifiersCount}</span>
+                            </div>
+                        </div>
+
+                        <!-- Overall Score Badge -->
+                        <div style="
+                            background: ${scoreColor};
+                            color: white;
+                            padding: 12px 20px;
+                            border-radius: 12px;
+                            font-size: 18px;
+                            font-weight: 800;
+                            box-shadow: 0 2px 8px ${scoreColor}33;
+                            min-width: 80px;
+                            text-align: center;
+                        ">
+                            ${score.toFixed(1)}<span style="font-size: 14px; opacity: 0.9;">/5</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Collapsible Body (Hidden by default) -->
+                <div id="${cardId}" class="analysis-card-body" style="display: none; background: white;">
+                    <!-- Content will be loaded here on expand -->
+                </div>
+            </div>
+        `;
     }
 
     /**
      * Render a single grouped candidate card with Phase 5 fields (Collapsible)
+     * @deprecated Use renderAnalysisCard instead for individual analyses
      */
     renderGroupedCandidateCard(candidate, index) {
         const latest = candidate.latestAnalysis;
@@ -5094,22 +5476,6 @@ class Dashboard {
                 </div>
             </div>
         `;
-    }
-
-    updatePagination() {
-        const totalItems = this.groupedCandidates ? this.groupedCandidates.length : 0;
-        const totalPages = Math.ceil(totalItems / this.pageSize);
-        const paginationControls = document.getElementById('pagination-controls');
-
-        if (totalPages <= 1) {
-            paginationControls.classList.add('hidden');
-            return;
-        }
-
-        paginationControls.classList.remove('hidden');
-        document.getElementById('page-info').textContent = `Page ${this.currentPage} of ${totalPages}`;
-        document.getElementById('prev-page').disabled = this.currentPage === 1;
-        document.getElementById('next-page').disabled = this.currentPage === totalPages;
     }
 
     showCandidateDBError(message) {

@@ -177,7 +177,7 @@
                 <div class="stats-panel">
                     <div class="stat-item">
                         <span class="stat-number" id="total-candidates">0</span>
-                        <span class="stat-label">Total Candidates</span>
+                        <span class="stat-label">Total Analyses</span>
                     </div>
                     <div class="stat-item">
                         <span class="stat-number" id="total-roles">0</span>
@@ -282,14 +282,15 @@
                 </div>
             </div>
 
-            <!-- Active Candidates -->
+            <!-- Analyses List -->
             <div class="analyzer-section">
-                <h2 id="active-candidates-header">👥 Active Candidates (0)</h2>
+                <h2 id="active-candidates-header">📊 Analyses (0)</h2>
                 <div id="active-candidates-content" class="candidates-content">
-                    <div class="empty-state">No candidates found matching current filters.</div>
+                    <div class="empty-state">No analyses found matching current filters.</div>
                 </div>
                 <div id="pagination-controls" class="pagination-controls hidden">
                     <button id="prev-page" class="btn-secondary">← Previous</button>
+                    <div id="page-numbers" class="page-numbers"></div>
                     <span id="page-info">Page 1 of 1</span>
                     <button id="next-page" class="btn-secondary">Next →</button>
                 </div>
