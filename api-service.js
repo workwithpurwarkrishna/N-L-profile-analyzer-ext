@@ -347,9 +347,19 @@ class ApiService {
         return this.get(CONFIG.ENDPOINTS.ANALYSES.DETAILS(analysisId));
     }
 
-    async exportCSV(roleId = null) {
-        const params = roleId ? `?role_id=${roleId}` : '';
-        const endpoint = `${CONFIG.ENDPOINTS.ANALYSES.EXPORT_CSV}${params}`;
+    async exportCSV(filters = {}) {
+        const params = new URLSearchParams();
+
+        // Add all provided filters to query params
+        Object.keys(filters).forEach(key => {
+            const value = filters[key];
+            if (value !== null && value !== undefined && value !== '') {
+                params.append(key, value);
+            }
+        });
+
+        const queryString = params.toString();
+        const endpoint = `${CONFIG.ENDPOINTS.ANALYSES.EXPORT_CSV}${queryString ? '?' + queryString : ''}`;
         return this.get(endpoint);
     }
 

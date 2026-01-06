@@ -4729,23 +4729,104 @@ class Dashboard {
         }
     }
 
+    /**
+     * Collect current filter values for API calls
+     * Centralized filter collection used by both display and export
+     */
+    collectCurrentFilters() {
+        const filters = {};
+
+        // Source filter (LinkedIn/Naukri)
+        const sourceSelect = document.getElementById('source-filter');
+        if (sourceSelect && sourceSelect.value) {
+            filters.source_type = sourceSelect.value;
+        }
+
+        // Role filter
+        const roleSelect = document.getElementById('candidate-role-filter');
+        if (roleSelect && roleSelect.value) {
+            const roleId = this.findRoleIdByName(roleSelect.value);
+            if (roleId) {
+                filters.role_id = roleId;
+            }
+        }
+
+        // User filter (performed by)
+        const userSelect = document.getElementById('performed-by-filter');
+        if (userSelect && userSelect.value) {
+            filters.performed_by_user_id = parseInt(userSelect.value);
+        }
+
+        // Score filters
+        const scoreMin = document.getElementById('score-min');
+        const scoreMax = document.getElementById('score-max');
+        if (scoreMin && scoreMin.value) {
+            const min = parseFloat(scoreMin.value);
+            if (min > 0) {
+                filters.overall_score_min = min;
+            }
+        }
+        if (scoreMax && scoreMax.value) {
+            const max = parseFloat(scoreMax.value);
+            if (max < 5) {
+                filters.overall_score_max = max;
+            }
+        }
+
+        // Date filters
+        const dateFrom = document.getElementById('date-from');
+        const dateTo = document.getElementById('date-to');
+        if (dateFrom && dateFrom.value) {
+            filters.created_at_from = `${dateFrom.value}T00:00:00`;
+        }
+        if (dateTo && dateTo.value) {
+            filters.created_at_to = `${dateTo.value}T23:59:59`;
+        }
+
+        // Search filter
+        const searchInput = document.getElementById('candidate-search');
+        if (searchInput && searchInput.value.trim()) {
+            filters.search = searchInput.value.trim();
+        }
+
+        // Advanced criteria filters
+        const greenMin = document.getElementById('green-min');
+        const yellowMin = document.getElementById('yellow-min');
+        const redMax = document.getElementById('red-max');
+        if (greenMin && greenMin.value) {
+            const green = parseInt(greenMin.value);
+            if (green > 0) {
+                filters.green_count_min = green;
+            }
+        }
+        if (yellowMin && yellowMin.value) {
+            const yellow = parseInt(yellowMin.value);
+            if (yellow > 0) {
+                filters.yellow_count_min = yellow;
+            }
+        }
+        if (redMax && redMax.value !== '') {
+            filters.red_count_max = parseInt(redMax.value);
+        }
+
+        // Disqualifiers filter
+        const disqualifiersSelect = document.getElementById('disqualifiers-filter');
+        if (disqualifiersSelect && disqualifiersSelect.value !== 'all') {
+            filters.has_disqualifiers = disqualifiersSelect.value === 'has';
+        }
+
+        return filters;
+    }
+
     async exportCandidatesCSV() {
         try {
-            // Get selected role from filter and find its ID
-            const selectedRoleName = document.getElementById('candidate-role-filter')?.value;
-            let roleId = null;
+            // Collect ALL currently active filters (same as used for display)
+            const filters = this.collectCurrentFilters();
 
-            if (selectedRoleName) {
-                const role = this.roles.find(r => r.name === selectedRoleName);
-                if (role) {
-                    roleId = role.id;
-                }
-            }
+            console.log('[Dashboard] Exporting candidates to CSV with filters:', filters);
 
-            console.log(`[Dashboard] Exporting candidates to CSV via backend API${roleId ? ` for role ID: ${roleId}` : ' (all roles)'}`);
-
-            // Call backend export endpoint
-            const csvBlob = await apiService.exportCSV(roleId);
+            // Call backend export endpoint with all filters
+            const csvBlob = await apiService.exportCSV(filters);
 
             // Create download link
             const url = window.URL.createObjectURL(csvBlob);
@@ -4753,6 +4834,7 @@ class Dashboard {
             a.href = url;
 
             // Generate filename with current filters
+            const selectedRoleName = document.getElementById('candidate-role-filter')?.value;
             const rolePrefix = selectedRoleName ? `${selectedRoleName.replace(/[^a-zA-Z0-9]/g, '_')}_` : '';
             const timestamp = new Date().toISOString().split('T')[0];
 
