@@ -59,6 +59,17 @@ class BackgroundService {
         await this.recoverFromRestart();
     }
 
+    /**
+     * Ensure API service is initialized before making API calls
+     * This handles service worker restart scenarios where init() may not have completed
+     */
+    async ensureApiInitialized() {
+        if (!apiService.isInitialized) {
+            console.log('[Background] API service not initialized, initializing now...');
+            await apiService.init();
+        }
+    }
+
     setupEventListeners() {
         // Handle extension icon click
         chrome.action.onClicked.addListener(() => {
@@ -169,6 +180,10 @@ class BackgroundService {
 
     async handleMessage(message, sender, sendResponse) {
         try {
+            // Ensure API service is initialized before processing API calls
+            // This handles service worker restart scenarios where init() may not have completed
+            await this.ensureApiInitialized();
+
             switch (message.type) {
                 // ADD THIS NEW CASE
                 case 'PARSED_RESUME_PDF':
