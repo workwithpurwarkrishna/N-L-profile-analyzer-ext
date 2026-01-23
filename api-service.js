@@ -462,7 +462,7 @@ class ApiService {
 
     /**
      * Check bulk status for both Naukri and LinkedIn candidates
-     * Updated to support LinkedIn profiles
+     * Updated to support LinkedIn profiles and job_id filtering
      */
     async checkBulkCandidateStatus(roleId, options = {}) {
         const requestData = {
@@ -475,6 +475,11 @@ class ApiService {
 
         if (options.linkedin_profile_urls && options.linkedin_profile_urls.length > 0) {
             requestData.linkedin_profile_urls = options.linkedin_profile_urls;
+        }
+
+        // Add job_id for LinkedIn job-specific duplicate detection
+        if (options.job_id) {
+            requestData.job_id = options.job_id;
         }
 
         if (!requestData.naukri_user_ids && !requestData.linkedin_profile_urls) {

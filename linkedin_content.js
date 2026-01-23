@@ -591,7 +591,7 @@
   /**
    * Download resume from LinkedIn URL and convert to base64
    * @param {string} resumeUrl - The LinkedIn resume download URL
-   * @returns {Promise<string|null>} - Base64 encoded PDF or null on failure
+   * @returns {Promise<Object|null>} - Object with {base64, fileType} or null on failure
    */
   async function downloadResumeAsBase64(resumeUrl) {
     try {
@@ -604,11 +604,39 @@
 
       const blob = await response.blob();
       const base64 = await blobToBase64(blob);
-      return base64;
+
+      // Detect file type from blob MIME type or infer from magic bytes
+      const fileType = detectFileType(blob);
+
+      return { base64, fileType };
     } catch (error) {
       console.error('[LinkedIn Scraper] Error downloading resume:', error);
       return null;
     }
+  }
+
+  /**
+   * Detect file type from blob
+   * @param {Blob} blob - The file blob
+   * @returns {string} - File type: 'pdf', 'docx', 'doc', or 'unknown'
+   */
+  function detectFileType(blob) {
+    const mimeType = blob.type.toLowerCase();
+
+    // Map MIME types to file types
+    if (mimeType.includes('pdf')) {
+      return 'pdf';
+    } else if (mimeType.includes('wordprocessingml') || mimeType.includes('vnd.openxmlformats-officedocument')) {
+      return 'docx';
+    } else if (mimeType.includes('msword') || mimeType.includes('application/msword')) {
+      return 'doc';
+    } else if (mimeType.includes('vnd.ms-word')) {
+      return 'doc';
+    }
+
+    // Default to pdf if unknown (backward compatibility)
+    console.warn(`[LinkedIn Scraper] Unknown MIME type: ${mimeType}, defaulting to pdf`);
+    return 'pdf';
   }
 
   // ============================================================================
@@ -720,16 +748,60 @@
       // Step 3: Fetch applicant details and resumes
       const applicants = await fetchApplicantDetails(applicantUrns, currentJobId, csrfToken);
 
-      // Step 4: Download resumes and submit in bulk chunks
-      console.log(`[LinkedIn Scraper] Processing ${applicants.length} applicants in bulk chunks...`);
-      updateOverlayStatus(`🔄 Processing ${applicants.length} applicants...`);
+      // Step 3.5: Check which candidates are already analyzed (optimization to skip resume download)
+      console.log(`[LinkedIn Scraper] Checking analysis status for ${applicants.length} applicants...`);
+      updateOverlayStatus(`🔍 Checking analysis status...`);
+
+      let unanalyzedApplicants = [];
+      let alreadyAnalyzedCount = 0;
+
+      try {
+        // Extract profile URLs from all applicants
+        const allProfileUrls = applicants.map(a => a.profileUrl);
+
+        // Call status-check API with job_id filter
+        const statusResult = await sendToBackground({
+          type: 'LINKEDIN_STATUS_CHECK',
+          data: {
+            role_id: currentRoleId,
+            job_id: currentJobId,
+            linkedin_profile_urls: allProfileUrls
+          }
+        });
+
+        if (statusResult && statusResult.success && statusResult.response) {
+          const analyzedSet = new Set(
+            statusResult.response.candidates
+              .filter(c => c.has_analysis)
+              .map(c => c.identifier)
+          );
+
+          // Filter to only unanalyzed applicants
+          unanalyzedApplicants = applicants.filter(a => !analyzedSet.has(a.profileUrl));
+          alreadyAnalyzedCount = applicants.length - unanalyzedApplicants.length;
+
+          console.log(`[LinkedIn Scraper] Status check: ${alreadyAnalyzedCount} already analyzed, ${unanalyzedApplicants.length} need analysis`);
+        } else {
+          // If status check fails, proceed with all applicants (fallback)
+          console.warn('[LinkedIn Scraper] Status check failed, processing all applicants');
+          unanalyzedApplicants = applicants;
+        }
+      } catch (error) {
+        // If status check fails, proceed with all applicants (fallback)
+        console.error('[LinkedIn Scraper] Status check error:', error);
+        unanalyzedApplicants = applicants;
+      }
+
+      // Step 4: Download resumes and submit in bulk chunks (only for unanalyzed candidates)
+      console.log(`[LinkedIn Scraper] Processing ${unanalyzedApplicants.length} unanalyzed applicants in bulk chunks...`);
+      updateOverlayStatus(`🔄 Processing ${unanalyzedApplicants.length} new applicants...`);
 
       const CHUNK_SIZE = 25;
       let processedCount = 0;
 
-      for (let i = 0; i < applicants.length; i += CHUNK_SIZE) {
-        const chunk = applicants.slice(i, i + CHUNK_SIZE);
-        console.log(`[LinkedIn Scraper] Processing chunk ${Math.floor(i / CHUNK_SIZE) + 1}/${Math.ceil(applicants.length / CHUNK_SIZE)}`);
+      for (let i = 0; i < unanalyzedApplicants.length; i += CHUNK_SIZE) {
+        const chunk = unanalyzedApplicants.slice(i, i + CHUNK_SIZE);
+        console.log(`[LinkedIn Scraper] Processing chunk ${Math.floor(i / CHUNK_SIZE) + 1}/${Math.ceil(unanalyzedApplicants.length / CHUNK_SIZE)}`);
 
         // Build bulk payload for this chunk
         let bulkPayload = [];
@@ -753,18 +825,21 @@
 
           try {
             // Download resume
-            const resumeBase64 = await downloadResumeAsBase64(applicant.downloadUrl);
+            const resumeData = await downloadResumeAsBase64(applicant.downloadUrl);
 
-            if (!resumeBase64) {
+            if (!resumeData || !resumeData.base64) {
               console.error(`[LinkedIn Scraper] Failed to download resume for ${applicant.name}`);
               errorCount++;
               continue;
             }
 
+            console.log(`[LinkedIn Scraper] Downloaded ${resumeData.fileType.toUpperCase()} resume for ${applicant.name}`);
+
             // Add to bulk payload
             bulkPayload.push({
               candidate_name: applicant.name,
-              pdf_base64: resumeBase64,
+              pdf_base64: resumeData.base64,
+              file_type: resumeData.fileType,
               role_id: currentRoleId,
               source_type: 'linkedin',
               linkedin_profile_url: applicant.profileUrl,
@@ -815,7 +890,7 @@
         // Update progress
         await sendProgressUpdate('processing', {
           processed: processedCount,
-          total: applicants.length
+          total: unanalyzedApplicants.length
         });
 
         // Small delay between chunks
@@ -824,7 +899,7 @@
 
       console.log('[LinkedIn Scraper] Analysis completed successfully');
       await sendProgressUpdate('completed', {
-        message: `Successfully scraped ${scrapedCount} profiles with ${errorCount} errors`
+        message: `Successfully scraped ${scrapedCount} profiles (${alreadyAnalyzedCount} already analyzed) with ${errorCount} errors`
       });
 
     } catch (error) {

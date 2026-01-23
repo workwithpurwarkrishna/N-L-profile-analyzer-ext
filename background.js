@@ -430,6 +430,19 @@ class BackgroundService {
                     }
                     break;
 
+                case 'LINKEDIN_STATUS_CHECK':
+                    try {
+                        const response = await apiService.checkBulkCandidateStatus(message.data.role_id, {
+                            linkedin_profile_urls: message.data.linkedin_profile_urls,
+                            job_id: message.data.job_id
+                        });
+                        sendResponse({ success: true, response: response });
+                    } catch (error) {
+                        console.error('[Background] Error checking LinkedIn status:', error);
+                        sendResponse({ success: false, error: error.message });
+                    }
+                    break;
+
                 case 'LINKEDIN_SCRAPING_PROGRESS':
                     try {
                         await this.broadcastToDashboard({
