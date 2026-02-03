@@ -19,6 +19,10 @@ class Dashboard {
         this.maxSseReconnectAttempts = 5;
         this.seenAnalysisIds = new Set(); // Track seen analyses for deduplication
 
+        this.pendingFilters = {}; // Store filter values before applying
+        this.isFilterPending = false; // Track if filters have pending changes
+        this.toastContainer = null; // Toast container element
+
         this.init();
     }
 
@@ -127,60 +131,63 @@ class Dashboard {
         });
 
         // Filter event listeners
-        document.getElementById('source-filter')?.addEventListener('change', () => {
-            this.applyFilters();
+        document.getElementById('source-filter')?.addEventListener('change', (e) => {
+            this.updatePendingFilter('source-filter', e.target.value);
         });
 
-        document.getElementById('candidate-role-filter')?.addEventListener('change', () => {
-            this.applyFilters();
+        document.getElementById('candidate-role-filter')?.addEventListener('change', (e) => {
+            this.updatePendingFilter('candidate-role-filter', e.target.value);
         });
 
-        document.getElementById('performed-by-filter')?.addEventListener('change', () => {
-            this.applyFilters();
+        document.getElementById('performed-by-filter')?.addEventListener('change', (e) => {
+            this.updatePendingFilter('performed-by-filter', e.target.value);
         });
 
         document.getElementById('score-min')?.addEventListener('input', (e) => {
-            this.updateScoreRange(); // Update display in real-time
+            this.updateScoreRange();
         });
 
         document.getElementById('score-min')?.addEventListener('change', (e) => {
-            this.applyFilters(); // Only call API when user releases slider
+            this.updatePendingFilter('score-min', e.target.value);
         });
 
         document.getElementById('score-max')?.addEventListener('input', (e) => {
-            this.updateScoreRange(); // Update display in real-time
+            this.updateScoreRange();
         });
 
         document.getElementById('score-max')?.addEventListener('change', (e) => {
-            this.applyFilters(); // Only call API when user releases slider
+            this.updatePendingFilter('score-max', e.target.value);
         });
 
-        // Use 'change' event for numeric inputs (fires when user leaves the input or presses Enter)
-        document.getElementById('green-min')?.addEventListener('change', () => {
-            this.applyFilters();
+        document.getElementById('green-min')?.addEventListener('change', (e) => {
+            this.updatePendingFilter('green-min', e.target.value);
         });
 
-        document.getElementById('yellow-min')?.addEventListener('change', () => {
-            this.applyFilters();
+        document.getElementById('yellow-min')?.addEventListener('change', (e) => {
+            this.updatePendingFilter('yellow-min', e.target.value);
         });
 
-        document.getElementById('red-max')?.addEventListener('change', () => {
-            this.applyFilters();
+        document.getElementById('red-max')?.addEventListener('change', (e) => {
+            this.updatePendingFilter('red-max', e.target.value);
         });
 
         document.getElementById('candidate-search')?.addEventListener('input', (e) => {
             clearTimeout(this.searchTimeout);
             this.searchTimeout = setTimeout(() => {
-                this.applyFilters();
-            }, 300); // Debounce search
+                this.updatePendingFilter('candidate-search', e.target.value.trim());
+            }, 500);
         });
 
-        document.getElementById('date-from')?.addEventListener('change', () => {
-            this.applyFilters();
+        document.getElementById('date-from')?.addEventListener('change', (e) => {
+            this.updatePendingFilter('date-from', e.target.value);
         });
 
-        document.getElementById('date-to')?.addEventListener('change', () => {
-            this.applyFilters();
+        document.getElementById('date-to')?.addEventListener('change', (e) => {
+            this.updatePendingFilter('date-to', e.target.value);
+        });
+
+        document.getElementById('apply-filters')?.addEventListener('click', () => {
+            this.applyPendingFilters();
         });
 
         document.getElementById('reset-filters')?.addEventListener('click', () => {
@@ -195,12 +202,12 @@ class Dashboard {
             this.exportCandidatesCSV();
         });
 
-        document.getElementById('sort-field')?.addEventListener('change', () => {
-            this.applyFilters();
+        document.getElementById('sort-field')?.addEventListener('change', (e) => {
+            this.updatePendingFilter('sort-field', e.target.value);
         });
 
-        document.getElementById('disqualifiers-filter')?.addEventListener('change', () => {
-            this.applyFilters();
+        document.getElementById('disqualifiers-filter')?.addEventListener('change', (e) => {
+            this.updatePendingFilter('disqualifiers-filter', e.target.value);
         });
 
         // Pagination event listeners - use server-side pagination
@@ -4152,6 +4159,9 @@ class Dashboard {
             // Initialize score range display
             this.updateScoreRange();
 
+            // Initialize Apply Filters button state
+            this.clearPendingFilters();
+
             // Mark as initial load to preserve URL page
             this.isInitialLoad = true;
 
@@ -4657,23 +4667,22 @@ class Dashboard {
     }
 
     resetFilters() {
-        // Reset all filter controls to default values
+        this.clearPendingFilters();
+
         document.getElementById('candidate-role-filter').value = '';
         document.getElementById('score-min').value = '0';
         document.getElementById('score-max').value = '5';
         document.getElementById('green-min').value = '';
         document.getElementById('yellow-min').value = '';
         document.getElementById('red-max').value = '';
-        document.getElementById('disqualifiers-filter').value = 'all'; // Reset disqualifiers filter
+        document.getElementById('disqualifiers-filter').value = 'all';
         document.getElementById('candidate-search').value = '';
         document.getElementById('date-from').value = '';
         document.getElementById('date-to').value = '';
-        document.getElementById('sort-field').value = 'score-desc'; // Reset to default sort
+        document.getElementById('sort-field').value = 'score-desc';
 
-        // Update score range display
         this.updateScoreRange();
 
-        // Apply filters (which will now show all data)
         this.applyFilters();
     }
 
@@ -5493,6 +5502,128 @@ class Dashboard {
                 <div>${this.escapeHtml(message)}</div>
             </div>
         `;
+    }
+
+    showLoadingOverlay(message = 'Applying filters...') {
+        let overlay = document.getElementById('loading-overlay');
+        if (!overlay) {
+            overlay = document.createElement('div');
+            overlay.id = 'loading-overlay';
+            overlay.className = 'loading-overlay';
+            document.body.appendChild(overlay);
+        }
+        overlay.innerHTML = `
+            <div class="loading-overlay-content">
+                <div class="loading-spinner"></div>
+                <div class="loading-text">${this.escapeHtml(message)}</div>
+            </div>
+        `;
+        overlay.style.display = 'flex';
+    }
+
+    hideLoadingOverlay() {
+        const overlay = document.getElementById('loading-overlay');
+        if (overlay) {
+            overlay.style.display = 'none';
+        }
+    }
+
+    showToast(message, type = 'info', duration = 4000) {
+        let container = document.getElementById('toast-container');
+        if (!container) {
+            container = document.createElement('div');
+            container.id = 'toast-container';
+            container.className = 'toast-container';
+            document.body.appendChild(container);
+        }
+
+        const toast = document.createElement('div');
+        toast.className = `toast toast-${type}`;
+
+        const icons = {
+            success: '✓',
+            error: '✕',
+            info: 'ℹ'
+        };
+        toast.innerHTML = `<span>${icons[type] || icons.info}</span><span>${this.escapeHtml(message)}</span>`;
+
+        container.appendChild(toast);
+
+        setTimeout(() => {
+            toast.classList.add('toast-hiding');
+            setTimeout(() => {
+                if (container.contains(toast)) {
+                    container.removeChild(toast);
+                }
+            }, 300);
+        }, duration);
+    }
+
+    updatePendingFilter(key, value) {
+        this.pendingFilters[key] = value;
+        this.isFilterPending = true;
+        this.updateApplyFiltersButton();
+    }
+
+    clearPendingFilters() {
+        this.pendingFilters = {};
+        this.isFilterPending = false;
+        this.updateApplyFiltersButton();
+    }
+
+    updateApplyFiltersButton() {
+        const btn = document.getElementById('apply-filters');
+        if (btn) {
+            if (this.isFilterPending) {
+                btn.disabled = false;
+                btn.classList.add('has-pending');
+                btn.textContent = '✓ Apply Filters';
+            } else {
+                btn.disabled = true;
+                btn.classList.remove('has-pending');
+                btn.textContent = '✓ Apply Filters';
+            }
+        }
+    }
+
+    async applyPendingFilters() {
+        if (!this.isFilterPending && Object.keys(this.pendingFilters).length === 0) {
+            return;
+        }
+
+        try {
+            this.showLoadingOverlay('Applying filters...');
+
+            const btn = document.getElementById('apply-filters');
+            if (btn) btn.disabled = true;
+
+            const filters = { ...this.pendingFilters };
+
+            if (Object.keys(filters).length > 0) {
+                for (const key in filters) {
+                    const element = document.getElementById(key);
+                    if (element) {
+                        if (element.type === 'checkbox') {
+                            element.checked = filters[key];
+                        } else {
+                            element.value = filters[key];
+                        }
+                    }
+                }
+            }
+
+            this.clearPendingFilters();
+
+            await this.applyFilters();
+
+            this.hideLoadingOverlay();
+            this.showToast(`Showing ${this.totalResults} results`, 'success', 3000);
+
+        } catch (error) {
+            this.hideLoadingOverlay();
+            this.showToast('Failed to apply filters: ' + error.message, 'error');
+            console.error('[Dashboard] Error applying pending filters:', error);
+        }
     }
 
     /**
