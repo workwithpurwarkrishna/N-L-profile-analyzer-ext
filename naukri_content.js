@@ -92,8 +92,8 @@
     const pathname = window.location.pathname;
     console.log(`[Naukri Scraper] Initializing for pathname: ${pathname}`);
 
-    if (pathname.startsWith('/v3/search')) {
-      console.log('[Naukri Scraper] Detected search results page');
+    if (pathname.startsWith('/v3/search') || pathname.startsWith('/v3/simcv') || pathname.startsWith('/v3/folder')) {
+      console.log('[Naukri Scraper] Detected search/simcv/folder page');
       setupSearchPage();
     } else if (pathname.startsWith('/v3/preview')) {
       console.log('[Naukri Scraper] Detected profile preview page');

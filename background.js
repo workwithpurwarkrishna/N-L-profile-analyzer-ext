@@ -479,7 +479,13 @@ class BackgroundService {
     // Cross-tab broadcasting helper for Phase 4
     async broadcastToNaukriTabs(message) {
         try {
-            const tabs = await chrome.tabs.query({ url: "*://resdex.naukri.com/v3/search*" });
+            const tabs = await chrome.tabs.query({ 
+                url: [
+                    "*://resdex.naukri.com/v3/search*",
+                    "*://resdex.naukri.com/v3/simcv*",
+                    "*://resdex.naukri.com/v3/folder*"
+                ] 
+            });
             console.log(`[Background] Broadcasting to ${tabs.length} Naukri search tabs:`, message.type);
 
             for (const tab of tabs) {
