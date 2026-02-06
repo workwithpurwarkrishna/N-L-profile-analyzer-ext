@@ -36,7 +36,7 @@
         "lib/html2pdf.bundle.min.js",
         "naukri_content.js"
       ],
-      "run_at": "document_idle"
+      "run_at": "document_end"
     },
     {
       "matches": [
