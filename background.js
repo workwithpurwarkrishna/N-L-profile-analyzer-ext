@@ -34,6 +34,7 @@ class BackgroundService {
         this.scrapingTabId = null; // Store search page tab ID for progress updates
         this.scrapingWindowId = null; // Store search page window ID to keep tabs in same window
         this.activeScrapingPromises = new Map(); // Track active scraping promises by tab ID
+        this.profileReloadState = new Map(); // Track reload state for two-load pattern: tabId -> { loadCount, timestamp, profileUrl }
         this.currentSessionTimestamp = null; // Track session timestamp for folder grouping
         this.currentSessionRole = null; // Track session role for folder grouping
         this.analysisBatch = []; // Batch array for bulk analysis submission
@@ -1078,15 +1079,58 @@ class BackgroundService {
     }
 
     /**
-     * Process a single URL by opening it in a tab and waiting for scraping to complete
+     * Process a single URL with two-load hard refresh pattern for reliable API interception
+     * Flow: Open tab → load #1 → hard reload → load #2 → intercept PDF → close
      */
     async processSingleUrl(url) {
         return new Promise((resolve, reject) => {
-            // Create timeout promise (60 seconds as decided)
-            const timeoutMs = 60000;
-            const timeoutId = setTimeout(() => {
-                reject(new Error('Profile scraping timed out after 60 seconds'));
+            const timeoutMs = 60000; // 60 seconds total
+            let listenTabId = null;
+            let hasCompleted = false;
+
+            // Safety timeout
+            const timeout = setTimeout(() => {
+                if (!hasCompleted) {
+                    hasCompleted = true;
+                    console.error(`[Background] Profile scraping timeout for: ${url}`);
+
+                    // Cleanup
+                    if (listenTabId) {
+                        this.profileReloadState.delete(listenTabId);
+                        this.activeScrapingPromises.delete(listenTabId);
+                        chrome.tabs.remove(listenTabId).catch(() => {});
+                    }
+
+                    reject(new Error('Profile scraping timeout'));
+                }
             }, timeoutMs);
+
+            // Two-load reload listener
+            const reloadListener = (tabId, changeInfo, tab) => {
+                if (tabId !== listenTabId) return;
+
+                if (changeInfo.status === 'complete') {
+                    const state = this.profileReloadState.get(tabId) || { loadCount: 0 };
+                    state.loadCount++;
+                    this.profileReloadState.set(tabId, state);
+
+                    console.log(`[Background] Tab ${tabId} load #${state.loadCount}`);
+
+                    if (state.loadCount === 1) {
+                        // First load complete → trigger hard reload with cache bypass
+                        console.log(`[Background] Triggering hard reload for tab ${tabId} with bypassCache`);
+                        chrome.tabs.reload(tabId, { bypassCache: true });
+                    }
+                    else if (state.loadCount === 2) {
+                        // Second load complete → interceptors are active, wait for PARSED_RESUME_PDF
+                        console.log(`[Background] Tab ${tabId} ready for API interception`);
+                        // Message handler will process PARSED_RESUME_PDF
+                    }
+                }
+            };
+
+            // Register listener BEFORE creating tab to avoid race condition
+            chrome.tabs.onUpdated.addListener(reloadListener);
 
             // Add auto_analyze parameter to URL
             const separator = url.includes('?') ? '&' : '?';
@@ -1094,50 +1138,59 @@ class BackgroundService {
 
             console.log(`[Background] Opening profile tab with auto-analysis: ${autoAnalyzeUrl}`);
 
-            // Open the profile in a new ACTIVE tab to ensure content loads
-            // Use the same window as the search page to avoid disrupting other windows
+            // Create tab with auto_analyze parameter
             const createOptions = {
                 url: autoAnalyzeUrl,
-                active: true // Changed from false to true to prevent lazy loading issues
+                active: false
             };
 
-            // Add window ID if we have it (keeps tabs in the same window as search page)
+            // Add window ID if we have it
             if (this.scrapingWindowId) {
                 createOptions.windowId = this.scrapingWindowId;
-                console.log(`[Background] Creating tab in window ${this.scrapingWindowId} to keep bulk analysis contained`);
+                console.log(`[Background] Creating tab in window ${this.scrapingWindowId}`);
             }
 
             chrome.tabs.create(createOptions, (tab) => {
                 if (chrome.runtime.lastError) {
-                    clearTimeout(timeoutId);
+                    clearTimeout(timeout);
+                    chrome.tabs.onUpdated.removeListener(reloadListener);
                     reject(new Error(`Failed to open tab: ${chrome.runtime.lastError.message}`));
                     return;
                 }
 
-                console.log(`[Background] Opened tab ${tab.id} for profile scraping`);
+                listenTabId = tab.id;
+                this.profileReloadState.set(tab.id, { loadCount: 0, profileUrl: url });
 
-                // Store the promise resolvers for this tab
+                console.log(`[Background] Created tab ${tab.id} for ${url}`);
+
+                // Store promise callbacks for this tab
                 this.activeScrapingPromises.set(tab.id, {
                     resolve: (data) => {
-                        clearTimeout(timeoutId);
+                        if (hasCompleted) return;
+                        hasCompleted = true;
+                        clearTimeout(timeout);
+                        chrome.tabs.onUpdated.removeListener(reloadListener);
+                        this.profileReloadState.delete(listenTabId);
                         this.activeScrapingPromises.delete(tab.id);
-                        // Close the tab
-                        chrome.tabs.remove(tab.id, () => {
-                            if (chrome.runtime.lastError) {
-                                console.warn(`[Background] Error closing tab ${tab.id}:`, chrome.runtime.lastError.message);
-                            }
-                        });
+
+                        // Close tab after short delay
+                        setTimeout(() => {
+                            chrome.tabs.remove(tab.id).catch(() => {});
+                        }, 500);
+
                         resolve(data);
                     },
                     reject: (error) => {
-                        clearTimeout(timeoutId);
+                        if (hasCompleted) return;
+                        hasCompleted = true;
+                        clearTimeout(timeout);
+                        chrome.tabs.onUpdated.removeListener(reloadListener);
+                        this.profileReloadState.delete(listenTabId);
                         this.activeScrapingPromises.delete(tab.id);
-                        // Close the tab
-                        chrome.tabs.remove(tab.id, () => {
-                            if (chrome.runtime.lastError) {
-                                console.warn(`[Background] Error closing tab ${tab.id}:`, chrome.runtime.lastError.message);
-                            }
-                        });
+
+                        // Close tab
+                        chrome.tabs.remove(tab.id).catch(() => {});
+
                         reject(error);
                     }
                 });

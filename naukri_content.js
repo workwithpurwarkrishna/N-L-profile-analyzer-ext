@@ -53,37 +53,56 @@
   // Inject the network interceptor
   injectScript('naukri_inject.js');
 
-  /**
-   * Converts an HTML string to a base64-encoded PDF string.
-   * @param {string} htmlContent The HTML to convert.
-   * @param {string} candidateName For logging purposes.
-   * @returns {Promise<string>} A promise that resolves with the base64 PDF string.
-   */
-  async function convertHtmlToPdfBase64(htmlContent, candidateName) {
-    console.log(`[Parser] Starting HTML to PDF conversion for: ${candidateName}`);
-    try {
-      const element = document.createElement('div');
-      // Important: Apply some basic styling to the container to help rendering.
-      element.style.width = '210mm'; // A4 width
-      element.innerHTML = htmlContent;
+  // ============================================================================
+  // SETUP INTERCEPTION LISTENERS IMMEDIATELY (CRITICAL - must register early!)
+  // ============================================================================
+  // This must be set up at the top level to catch events before API calls
+  let interceptionComplete = false;
 
-      const opt = {
-        margin: [10, 10, 10, 10], // top, left, bottom, right in mm
-        filename: `${candidateName}_Resume.pdf`,
-        image: { type: 'jpeg', quality: 0.98 },
-        html2canvas: { scale: 2, useCORS: true },
-        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
+  document.addEventListener('naukriResumeIntercepted', async (event) => {
+    if (interceptionComplete) return;
+
+    console.log('[Naukri Scraper] ✅ RECEIVED naukriResumeIntercepted event');
+    const { base64Data, timestamp, contentType } = event.detail;
+
+    try {
+      // Fetch profile vitals (userId, userName)
+      const vitals = await fetchProfileVitals();
+
+      // Remove data URI prefix if present
+      const pdfBase64 = base64Data.includes('base64,')
+        ? base64Data.split('base64,')[1]
+        : base64Data;
+
+      // Construct profile data in expected format
+      const profileData = {
+        pdfBase64: pdfBase64,
+        userId: vitals.userId,
+        candidateName: vitals.userName,
+        timestamp: new Date().toISOString(),
+        profileUrl: window.location.href.replace(/[?&]auto_analyze=true/g, ''),
+        contentType: contentType || 'application/pdf'
       };
 
-      const pdfBase64 = await html2pdf().from(element).set(opt).output('datauristring');
-      console.log(`[Parser] PDF conversion successful for ${candidateName}.`);
-      // Remove the 'data:application/pdf;base64,' prefix
-      return pdfBase64.split(',')[1];
+      console.log(`[Naukri Scraper] ✅ Successfully prepared profile data for: ${profileData.candidateName}`);
+      interceptionComplete = true;
+
+      // Send to background - THIS WILL CLOSE THE TAB
+      sendProfileToBackground(profileData);
     } catch (error) {
-      console.error(`[Parser] CRITICAL: html2pdf.js conversion failed for ${candidateName}:`, error);
-      return null;
+      console.error('[Naukri Scraper] Error processing intercepted PDF:', error);
+      interceptionComplete = true;
     }
-  }
+  });
+
+  document.addEventListener('naukriProfileError', (event) => {
+    console.error('[Naukri Scraper] ❌ naukriProfileError received:', event.detail.error);
+    interceptionComplete = true;
+  });
+
+  console.log('[Naukri Scraper] ✅ Global interception listeners registered at top level');
+
+  // convertHtmlToPdfBase64 removed - using network interception instead
 
   /**
    * Main initialization function - determines page type and routes accordingly
@@ -443,12 +462,11 @@
   function setupProfilePage() {
     console.log('[Naukri Scraper] Setting up profile page functionality...');
 
-    // Check if this is auto-analysis mode (opened with special parameter)
+    // Check if auto-analysis mode
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get('auto_analyze') === 'true') {
-      console.log('[Naukri Scraper] Auto-analysis mode detected');
-      // TODO: Hard-coded delay - make configurable in future version
-      setTimeout(initiateScraping, 2000); // 2-second delay for page load
+      console.log('[Naukri Scraper] Auto-analysis mode - listeners already registered at top level');
+      // Listeners are already registered at top level - just wait
     } else {
       console.log('[Naukri Scraper] Manual analysis mode - injecting button');
       // Wait for page to be ready before injecting button
@@ -464,150 +482,10 @@
     }
   }
 
-  /**
-   * Initiate scraping process (used in auto-analysis mode)
-   * Enhanced with better error handling and timeout management
-   */
-  async function initiateScraping() {
-    console.log('[Naukri Scraper] Initiating automatic scraping...');
-
-    // Set up a safety timeout to prevent hanging tabs
-    let hasCompleted = false;
-    const safetyTimeout = setTimeout(() => {
-      if (!hasCompleted) {
-        console.error('[Naukri Scraper] Auto-analysis safety timeout reached (55s)');
-        hasCompleted = true;
-        // Don't send anything - let background script timeout handle it
-      }
-    }, 55000); // 55 seconds - slightly less than background timeout
-
-    const completeWithData = (data) => {
-      if (hasCompleted) return;
-      hasCompleted = true;
-      clearTimeout(safetyTimeout);
-      sendProfileToBackground(data);
-    };
-
-    const completeWithError = (errorMsg) => {
-      if (hasCompleted) return;
-      hasCompleted = true;
-      clearTimeout(safetyTimeout);
-      console.error('[Naukri Scraper] Auto-analysis completed with error:', errorMsg);
-      // Don't send anything - let background script timeout handle it
-    };
-
-    try {
-      // Use the consolidated scraping function
-      const profileData = await scrapeCurrentProfile();
-      console.log(`[Naukri Scraper] Successfully extracted profile data for: ${profileData.candidateName}`);
-      completeWithData(profileData);
-    } catch (error) {
-      console.error('[Naukri Scraper] Scraping failed:', error.message);
-      completeWithError(`Profile scraping failed: ${error.message}`);
-    }
-  }
+  // initiateScraping removed - using network interception listeners instead
 
 
-  /**
-   * Primary scraping function - consolidated logic for profile scraping
-   * This function contains the main scraping workflow:
-   * 1. Get reliable candidate name and userId from injected script
-   * 2. Find and click CV tab
-   * 3. Wait for iframe and extract data
-   * 4. Throw error if CV iframe not found
-   */
-  async function scrapeCurrentProfile() {
-    console.log('[ContentScript] scrapeCurrentProfile - Starting consolidated scraping workflow');
-
-    try {
-      // Step 1: Get reliable name and ID first
-      console.log('[ContentScript] scrapeCurrentProfile - Fetching profile vitals...');
-      const vitals = await fetchProfileVitals();
-      const candidateName = vitals.userName;
-      const userId = vitals.userId;
-
-      console.log(`[ContentScript] scrapeCurrentProfile - Found candidate: ${candidateName} (ID: ${userId})`);
-
-      // Step 2: Look for the "Attached CV" tab and click it
-      const attachedCvTab = document.querySelector(CONFIG.CV_TAB_SELECTOR);
-
-      if (!attachedCvTab) {
-        throw new Error('Attached CV iframe not found on the page.');
-      }
-
-      console.log('[ContentScript] scrapeCurrentProfile - CV tab found, clicking to reveal iframe');
-      attachedCvTab.click();
-
-      // Step 3: Wait for iframe to load then extract data
-      return new Promise((resolve, reject) => {
-        setTimeout(async () => {
-          try {
-            const profileData = await extractAndParseCvFromIframe(vitals);
-            if (profileData) {
-              console.log(`[ContentScript] scrapeCurrentProfile - Successfully extracted data for: ${profileData.candidateName}`);
-              resolve(profileData);
-            } else {
-              throw new Error('Failed to extract data from CV iframe');
-            }
-          } catch (extractError) {
-            console.error('[ContentScript] scrapeCurrentProfile - Error during extraction:', extractError);
-            reject(extractError);
-          }
-        }, 2000); // Wait for iframe to load
-      });
-
-    } catch (error) {
-      console.error('[ContentScript] scrapeCurrentProfile - Error in scraping workflow:', error);
-      throw error;
-    }
-  }
-
-  /**
-   * Extract and parse CV content from iframe
-   * @param {Object} vitals - Profile vitals containing userId and userName
-   */
-  async function extractAndParseCvFromIframe(vitals) {
-    const iframe = document.querySelector(CONFIG.CV_IFRAME_SELECTOR);
-    if (iframe && iframe.contentDocument) {
-      const htmlContent = iframe.contentDocument.documentElement.outerHTML;
-      if (!htmlContent || htmlContent.length < 100) {
-        console.warn('[Naukri Scraper] Iframe content seems empty. Aborting.');
-        return null;
-      }
-
-      // --- START FIX ---
-      // Replace the old parsing with a more reliable innerText extraction for the fallback.
-      const legacyCleanText = iframe.contentDocument.body.innerText || 'Could not extract fallback text.';
-      // --- END FIX ---
-
-      const candidateName = vitals.userName;
-      const userId = vitals.userId;
-      const pdfBase64 = await convertHtmlToPdfBase64(htmlContent, candidateName);
-
-      if (!pdfBase64) {
-        console.error('[Parser] Aborting scrape due to PDF conversion failure.');
-        return null;
-      }
-
-      const profileUrl = window.location.href.replace(/[?&]auto_analyze=true/g, '');
-      console.log(`[Naukri Scraper] Including profile URL: ${profileUrl}`);
-      sendHtmlForDownload(htmlContent, candidateName, profileUrl);
-
-      return {
-        pdfBase64: pdfBase64, // SEND PDF DATA
-        userId: userId, // NEW: Include userId
-        candidateName: candidateName,
-        timestamp: new Date().toISOString(),
-        profileUrl: profileUrl,
-        // Keep original HTML and clean text for fallback purposes
-        originalHtml: htmlContent,
-        legacyCleanText: legacyCleanText // Now contains the reliable innerText
-      };
-    } else {
-      console.log('[Naukri Scraper] CV Iframe not found or not accessible.');
-      return null;
-    }
-  }
+  // scrapeCurrentProfile and extractAndParseCvFromIframe removed - using network interception instead
 
   // OLD findCandidateName function removed - replaced with reliable fetchProfileVitals()
 
@@ -655,8 +533,10 @@
 
   /**
    * Handle the analyze button click
+   * The global listeners will handle PDF reception and call sendProfileToBackground()
+   * which will trigger showButtonSuccess()
    */
-  async function handleAnalyzeButtonClick() {
+  function handleAnalyzeButtonClick() {
     console.log('[ContentScript] handleAnalyzeButtonClick - Starting analysis workflow');
     const button = document.getElementById(CONFIG.ANALYZE_BUTTON_ID);
 
@@ -665,15 +545,10 @@
     button.disabled = true;
     button.style.opacity = '0.7';
 
-    try {
-      console.log('[ContentScript] handleAnalyzeButtonClick - Calling scrapeCurrentProfile wrapper');
-      const profileData = await scrapeCurrentProfile();
-      console.log('[ContentScript] handleAnalyzeButtonClick - Profile data extracted successfully:', profileData);
-      sendProfileToBackground(profileData);
-    } catch (error) {
-      console.error('[ContentScript] handleAnalyzeButtonClick - Error during analysis workflow:', error);
-      showButtonError('Analysis failed');
-    }
+    console.log('[ContentScript] Button state updated to loading - waiting for PDF interception...');
+    // Global listeners (registered at top level) will handle the rest
+    // When PDF arrives, sendProfileToBackground() will be called
+    // which will trigger showButtonSuccess()
   }
 
 
